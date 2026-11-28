@@ -1,9 +1,14 @@
+import { useCallback, useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
+import { ActionButton } from '@/components/ActionButton';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { runWithDatabase } from '@/database/client';
+import { getDatabaseInspection } from '@/database/trackRepository';
 import { DEBUG_STRINGS } from '@/debug/strings';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
+import type { DatabaseInspection } from '@/types/music';
 
 interface DebugRowProps {
   readonly label: string;
@@ -24,6 +29,44 @@ function DebugRow({ label, value }: DebugRowProps) {
  */
 export function DebugMenuScreen() {
   const runtimeInfo = getAppRuntimeInfo();
+  const [inspection, setInspection] = useState<DatabaseInspection | null>(null);
+  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const loadInspection = useCallback(async () => {
+    setIsLoading(true);
+    setInspectionError(null);
+    try {
+      const result = await runWithDatabase((db) =>
+        getDatabaseInspection(db, runtimeInfo.databaseName),
+      );
+      setInspection(result);
+    } catch {
+      setInspectionError(DEBUG_STRINGS.databaseLoadError);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [runtimeInfo.databaseName]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void runWithDatabase((db) => getDatabaseInspection(db, runtimeInfo.databaseName))
+      .then((result) => {
+        if (!cancelled) {
+          setInspection(result);
+          setInspectionError(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInspectionError(DEBUG_STRINGS.databaseLoadError);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimeInfo.databaseName]);
 
   return (
     <ScreenContainer title={DEBUG_STRINGS.screenTitle}>
@@ -47,6 +90,39 @@ export function DebugMenuScreen() {
           label={DEBUG_STRINGS.labels.platform}
           value={`${Platform.OS} ${String(Platform.Version)}`}
         />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.databaseInspectorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <ActionButton
+          label={DEBUG_STRINGS.databaseRefreshButton}
+          icon="refresh-outline"
+          variant="secondary"
+          loading={isLoading}
+          onPress={() => void loadInspection()}
+        />
+
+        {inspectionError ? <Text style={styles.errorText}>{inspectionError}</Text> : null}
+
+        {inspection ? (
+          <View style={styles.card}>
+            <DebugRow
+              label={DEBUG_STRINGS.databaseSchemaVersionLabel}
+              value={String(inspection.schemaVersion)}
+            />
+            {inspection.tableCounts.map((entry) => (
+              <DebugRow key={entry.table} label={entry.table} value={String(entry.count)} />
+            ))}
+            <DebugRow
+              label={DEBUG_STRINGS.databaseRecentTracksLabel}
+              value={
+                inspection.recentTrackTitles.length > 0
+                  ? inspection.recentTrackTitles.join(', ')
+                  : DEBUG_STRINGS.databaseEmptyTracks
+              }
+            />
+          </View>
+        ) : null}
       </View>
 
       <Text style={styles.sectionTitle}>{DEBUG_STRINGS.upcomingSectionTitle}</Text>
@@ -84,6 +160,14 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.sectionTitle,
     color: COLORS.textPrimary,
     marginBottom: SPACING.sm,
+  },
+  inspectorSection: {
+    gap: SPACING.sm,
+    marginBottom: SPACING.lg,
+  },
+  errorText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.error,
   },
   card: {
     backgroundColor: COLORS.surface,

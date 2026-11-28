@@ -1,7 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import {
+  BottomTabBar,
+  type BottomTabBarProps,
+  createBottomTabNavigator,
+} from '@react-navigation/bottom-tabs';
 import type { ComponentProps } from 'react';
+import { View } from 'react-native';
 
+import { MiniPlayerBar } from '@/components/MiniPlayerBar';
 import { STRINGS } from '@/constants/strings';
 import { HomeScreen } from '@/features/home/HomeScreen';
 import { LibraryScreen } from '@/features/library/LibraryScreen';
@@ -23,9 +29,19 @@ const TAB_ICONS: Record<keyof MainTabParamList, { active: IoniconName; inactive:
   Settings: { active: 'settings', inactive: 'settings-outline' },
 };
 
+function TabBarWithMiniPlayer(props: BottomTabBarProps) {
+  return (
+    <View>
+      <MiniPlayerBar />
+      <BottomTabBar {...props} />
+    </View>
+  );
+}
+
 export function MainTabNavigator() {
   return (
     <Tab.Navigator
+      tabBar={(props) => <TabBarWithMiniPlayer {...props} />}
       screenOptions={({ route }) => ({
         headerShown: false,
         tabBarActiveTintColor: COLORS.accent,

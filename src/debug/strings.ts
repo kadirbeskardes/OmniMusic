@@ -14,15 +14,17 @@ export const DEBUG_STRINGS = {
     logLevel: 'Log Seviyesi',
     platform: 'Platform',
   },
+  databaseInspectorTitle: 'Database Inspector (Faz 1)',
+  databaseRefreshButton: 'Veritabanını Yenile',
+  databaseSchemaVersionLabel: 'Şema Sürümü (user_version)',
+  databaseRecentTracksLabel: 'Son Güncellenen Parçalar',
+  databaseEmptyTracks: 'Henüz kayıtlı parça yok.',
+  databaseLoadError: 'Veritabanı inceleme verisi okunamadı.',
   upcomingSectionTitle: 'Sonraki Fazlarda Eklenecek Tanılama Araçları',
   upcomingTools: [
     {
       title: 'Log Viewer',
       description: 'Kategori/seviye filtreli ve maskeli dışa aktarım destekli günlük izleyici.',
-    },
-    {
-      title: 'Database Inspector',
-      description: 'Faz 1 SQLite tabloları, şema sürümü ve test fixture yönetimi.',
     },
     {
       title: 'Playback & Provider Inspector',

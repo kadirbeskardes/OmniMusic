@@ -29,6 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         backgroundImage: './assets/android-icon-background.png',
         monochromeImage: './assets/android-icon-monochrome.png',
       },
+      blockedPermissions: ['android.permission.RECORD_AUDIO'],
       predictiveBackGestureEnabled: false,
     },
     web: {
@@ -36,6 +37,23 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     plugins: [
       ...(isProduction ? [] : ['expo-dev-client']),
+      'expo-sqlite',
+      [
+        'expo-media-library',
+        {
+          granularPermissions: ['audio'],
+          isAccessMediaLocationEnabled: false,
+        },
+      ],
+      [
+        'expo-audio',
+        {
+          microphonePermission: false,
+          recordAudioAndroid: false,
+          enableBackgroundPlayback: false,
+          enableBackgroundRecording: false,
+        },
+      ],
       [
         'expo-splash-screen',
         {
