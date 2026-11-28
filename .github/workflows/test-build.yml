@@ -40,7 +40,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-home-cache-cleanup: on-success
+          cache-cleanup: on-success
 
       - name: Install dependencies
         run: npm ci

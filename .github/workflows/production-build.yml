@@ -54,7 +54,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-home-cache-cleanup: on-success
+          cache-cleanup: on-success
           cache-read-only: true
 
       - name: Install dependencies
