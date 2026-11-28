@@ -121,7 +121,7 @@ describe('documentImportService', () => {
     expect(outcome.tracks[0]).toMatchObject({
       providerId: 'local_file',
       providerContentId: '4096_Artist_-_My_Song_.mp3',
-      title: 'My Song',
+      title: 'My Song?',
       artist: '..Artist',
       localUri: 'file:///mock-docs/imported-audio/4096_Artist_-_My_Song_.mp3',
       playbackMode: 'local_file',

@@ -19,9 +19,9 @@ jest.mock('expo-audio', () => {
 
 describe('playbackService', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
     localPlaybackService.dispose();
     localPlaybackService.setStatusListener(null);
+    jest.clearAllMocks();
   });
 
   it('creates one player, replaces sources, and forwards status', async () => {
