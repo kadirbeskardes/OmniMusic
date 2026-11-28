@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
@@ -11,6 +12,7 @@ import { type LibraryFilter, useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
+import type { Track } from '@/types/music';
 
 const FILTER_OPTIONS: readonly { readonly key: LibraryFilter; readonly label: string }[] = [
   { key: 'tracks', label: STRINGS.library.filters.tracks },
@@ -18,9 +20,85 @@ const FILTER_OPTIONS: readonly { readonly key: LibraryFilter; readonly label: st
   { key: 'albums', label: STRINGS.library.filters.albums },
 ];
 
+function normalizeArtistName(artist: string | null): string {
+  const trimmed = artist?.trim();
+  return trimmed ? trimmed : STRINGS.common.unknownArtist;
+}
+
+function normalizeAlbumTitle(album: string | null): string {
+  const trimmed = album?.trim();
+  return trimmed ? trimmed : STRINGS.common.unknownAlbum;
+}
+
+interface GroupTrackListProps {
+  readonly title: string;
+  readonly subtitle?: string | null;
+  readonly tracks: readonly Track[];
+  readonly currentTrackId: string | null;
+  readonly isPlaying: boolean;
+  readonly onBack: () => void;
+  readonly onSelectTrack: (track: Track, queue: readonly Track[]) => void;
+}
+
+function GroupTrackList({
+  title,
+  subtitle,
+  tracks,
+  currentTrackId,
+  isPlaying,
+  onBack,
+  onSelectTrack,
+}: GroupTrackListProps) {
+  return (
+    <View>
+      <View style={styles.groupHeaderCard}>
+        <Pressable
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel={STRINGS.accessibility.backToGroupList}
+          style={({ pressed }) => [styles.backButton, pressed ? styles.rowPressed : null]}
+        >
+          <Ionicons name="arrow-back" size={18} color={COLORS.accent} />
+          <Text style={styles.backButtonText}>{STRINGS.library.backToGroupList}</Text>
+        </Pressable>
+        <Text style={styles.groupHeaderTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text style={styles.groupHeaderSubtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+
+      {tracks.length === 0 ? (
+        <EmptyStateCard
+          icon="musical-notes-outline"
+          title={title}
+          description={STRINGS.library.groupEmptyDescription}
+        />
+      ) : (
+        tracks.map((track) => (
+          <TrackRow
+            key={track.id}
+            track={track}
+            isActive={track.id === currentTrackId}
+            isPlaying={isPlaying}
+            onPress={(selected) => onSelectTrack(selected, tracks)}
+          />
+        ))
+      )}
+    </View>
+  );
+}
+
 export function LibraryScreen() {
   const libraryFilter = useAppShellStore((state) => state.libraryFilter);
+  const selectedArtist = useAppShellStore((state) => state.selectedArtist);
+  const selectedAlbum = useAppShellStore((state) => state.selectedAlbum);
   const setLibraryFilter = useAppShellStore((state) => state.setLibraryFilter);
+  const setSelectedArtist = useAppShellStore((state) => state.setSelectedArtist);
+  const setSelectedAlbum = useAppShellStore((state) => state.setSelectedAlbum);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const artists = useLibraryStore((state) => state.artists);
@@ -156,16 +234,40 @@ export function LibraryScreen() {
           ))}
         </View>
       ) : libraryFilter === 'artists' ? (
-        <View>
-          {artists.map((artist) => (
-            <GroupSummaryRow
-              key={artist.name}
-              icon="person-outline"
-              title={artist.name}
-              trackCount={artist.trackCount}
-            />
-          ))}
-        </View>
+        selectedArtist !== null ? (
+          <GroupTrackList
+            title={selectedArtist}
+            tracks={tracks.filter((track) => normalizeArtistName(track.artist) === selectedArtist)}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            onBack={() => setSelectedArtist(null)}
+            onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+          />
+        ) : (
+          <View>
+            {artists.map((artist) => (
+              <GroupSummaryRow
+                key={artist.name}
+                icon="person-outline"
+                title={artist.name}
+                trackCount={artist.trackCount}
+                onPress={() => setSelectedArtist(artist.name)}
+              />
+            ))}
+          </View>
+        )
+      ) : selectedAlbum !== null ? (
+        <GroupTrackList
+          title={selectedAlbum.title}
+          subtitle={selectedAlbum.artist}
+          tracks={tracks.filter(
+            (track) => normalizeAlbumTitle(track.album) === selectedAlbum.title,
+          )}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          onBack={() => setSelectedAlbum(null)}
+          onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+        />
       ) : (
         <View>
           {albums.map((album) => (
@@ -175,6 +277,7 @@ export function LibraryScreen() {
               title={album.title}
               subtitle={album.artist}
               trackCount={album.trackCount}
+              onPress={() => setSelectedAlbum({ title: album.title, artist: album.artist })}
             />
           ))}
         </View>
@@ -235,5 +338,38 @@ const styles = StyleSheet.create({
   },
   actionCell: {
     flex: 1,
+  },
+  groupHeaderCard: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    marginBottom: SPACING.md,
+    padding: SPACING.md,
+  },
+  backButton: {
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    gap: SPACING.xs,
+    minHeight: 36,
+    paddingVertical: SPACING.xs,
+  },
+  backButtonText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.accent,
+    fontWeight: '700',
+  },
+  groupHeaderTitle: {
+    ...TYPOGRAPHY.sectionTitle,
+    color: COLORS.textPrimary,
+  },
+  groupHeaderSubtitle: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  rowPressed: {
+    opacity: 0.75,
   },
 });

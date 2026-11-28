@@ -20,6 +20,13 @@ export const DEBUG_STRINGS = {
   databaseRecentTracksLabel: 'Son Güncellenen Parçalar',
   databaseEmptyTracks: 'Henüz kayıtlı parça yok.',
   databaseLoadError: 'Veritabanı inceleme verisi okunamadı.',
+  updaterSimulatorTitle: 'Updater Simülatörü (Test Ortamı)',
+  updaterSimulateOptionalButton: 'İsteğe Bağlı Güncelleme Simüle Et',
+  updaterSimulateMandatoryButton: 'Zorunlu Güncelleme Simüle Et',
+  updaterSimulateShaErrorButton: 'SHA-256 Hatası Simüle Et',
+  updaterSimulateCertErrorButton: 'Sertifika Hatası Simüle Et',
+  updaterSimulateOfflineButton: 'Ağ Hatası Simüle Et',
+  updaterResetButton: 'Updater Durumunu Sıfırla',
   upcomingSectionTitle: 'Sonraki Fazlarda Eklenecek Tanılama Araçları',
   upcomingTools: [
     {
@@ -29,10 +36,6 @@ export const DEBUG_STRINGS = {
     {
       title: 'Playback & Provider Inspector',
       description: 'Faz 2–5 oynatıcı durumu, kuyruk ve adaptör tanılama verileri.',
-    },
-    {
-      title: 'Hata ve Ağ Simülasyonu',
-      description: 'Faz 4 updater ve ağ/izin senaryoları için kontrollü test simülasyonu.',
     },
   ],
 } as const;

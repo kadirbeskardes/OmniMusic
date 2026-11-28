@@ -7,6 +7,8 @@ export type LogLevel = 'debug' | 'warn';
 export interface UpdateChannelConfig {
   readonly enabled: boolean;
   readonly manifestUrl: string | null;
+  readonly pinnedCertSha256: string | null;
+  readonly allowedApkHosts: readonly string[];
 }
 
 export interface AppEnvironmentConfig {

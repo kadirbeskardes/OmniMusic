@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_VARIANT: test
+      EXPO_PUBLIC_TEST_UPDATE_MANIFEST_URL: ${{ vars.TEST_UPDATE_MANIFEST_URL }}
+      EXPO_PUBLIC_TEST_UPDATE_CERT_SHA256: ${{ vars.EXPECTED_TEST_CERT_SHA256 }}
     steps:
       - name: Checkout main commit
         uses: actions/checkout@v7
@@ -39,8 +41,6 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-cleanup: on-success
 
       - name: Install dependencies
         run: npm ci

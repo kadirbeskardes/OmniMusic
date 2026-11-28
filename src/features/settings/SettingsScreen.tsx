@@ -1,11 +1,14 @@
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { appEnvironmentConfig } from '@env/app-config';
 import { debugEntry } from '@env/debug-entry';
 import { ActionButton } from '@/components/ActionButton';
+import { FeedbackBanner } from '@/components/FeedbackBanner';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { STRINGS } from '@/constants/strings';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
 import { useLibraryStore } from '@/store/useLibraryStore';
+import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { MediaPermissionState } from '@/types/music';
 
@@ -46,10 +49,25 @@ export function SettingsScreen() {
   const requestPermissionAndScan = useLibraryStore((state) => state.requestPermissionAndScan);
   const refreshPermissionState = useLibraryStore((state) => state.refreshPermissionState);
 
+  const updaterStatus = useUpdaterStore((state) => state.status);
+  const lastCheckedAt = useUpdaterStore((state) => state.lastCheckedAt);
+  const availableManifest = useUpdaterStore((state) => state.availableManifest);
+  const updaterErrorMessage = useUpdaterStore((state) => state.errorMessage);
+  const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
+  const openUpdateModal = useUpdaterStore((state) => state.openModal);
+
   const environmentLabel =
     runtimeInfo.variant === 'production'
       ? STRINGS.app.productionEnvironmentBadge
       : STRINGS.app.testEnvironmentBadge;
+
+  const updateChannelLabel = appEnvironmentConfig.updateChannel.enabled
+    ? STRINGS.settings.updateChannelConfigured
+    : STRINGS.settings.updateChannelUnconfigured;
+
+  const lastUpdateCheckLabel = lastCheckedAt
+    ? lastCheckedAt.replace('T', ' ').slice(0, 16)
+    : STRINGS.settings.updateNotCheckedYet;
 
   const handlePermissionAction = () => {
     if (permissionState === 'blocked') {
@@ -104,25 +122,57 @@ export function SettingsScreen() {
           label={STRINGS.settings.permissionsLabel}
           value={getPermissionLabel(permissionState)}
         />
+        <SettingsRow label={STRINGS.settings.updateChannelLabel} value={updateChannelLabel} />
         <SettingsRow
-          label={STRINGS.settings.updatesLabel}
-          value={STRINGS.settings.updatesValue}
+          label={STRINGS.settings.lastUpdateCheckLabel}
+          value={lastUpdateCheckLabel}
           isLast
         />
       </View>
 
-      <ActionButton
-        label={
-          permissionState === 'granted'
-            ? STRINGS.settings.permissionActionRefresh
-            : STRINGS.settings.permissionActionGrant
-        }
-        icon="shield-checkmark-outline"
-        variant="secondary"
-        loading={isScanning}
-        onPress={handlePermissionAction}
-        accessibilityLabel={STRINGS.accessibility.requestPermissionButton}
-      />
+      {updaterStatus === 'upToDate' ? (
+        <FeedbackBanner tone="info" message={STRINGS.updater.upToDateMessage} />
+      ) : null}
+
+      {updaterStatus === 'failed' && updaterErrorMessage ? (
+        <FeedbackBanner tone="error" message={updaterErrorMessage} />
+      ) : null}
+
+      {availableManifest ? (
+        <FeedbackBanner
+          tone="info"
+          message={STRINGS.updater.updateAvailableSummary(availableManifest.versionName)}
+          actionLabel={STRINGS.settings.openUpdateDialogButton}
+          onAction={openUpdateModal}
+        />
+      ) : null}
+
+      <View style={styles.actionsGroup}>
+        <ActionButton
+          label={
+            updaterStatus === 'checking'
+              ? STRINGS.settings.checkingUpdatesButton
+              : STRINGS.settings.checkUpdatesButton
+          }
+          icon="cloud-download-outline"
+          loading={updaterStatus === 'checking'}
+          onPress={() => void checkForUpdates('manual')}
+          accessibilityLabel={STRINGS.accessibility.checkUpdatesButton}
+        />
+
+        <ActionButton
+          label={
+            permissionState === 'granted'
+              ? STRINGS.settings.permissionActionRefresh
+              : STRINGS.settings.permissionActionGrant
+          }
+          icon="shield-checkmark-outline"
+          variant="secondary"
+          loading={isScanning}
+          onPress={handlePermissionAction}
+          accessibilityLabel={STRINGS.accessibility.requestPermissionButton}
+        />
+      </View>
     </ScreenContainer>
   );
 }
@@ -173,5 +223,8 @@ const styles = StyleSheet.create({
     color: COLORS.accent,
     marginBottom: SPACING.md,
     marginTop: -SPACING.sm,
+  },
+  actionsGroup: {
+    gap: SPACING.sm,
   },
 });
