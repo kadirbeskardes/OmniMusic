@@ -1,10 +1,13 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { debugEntry } from '@env/debug-entry';
+import { ActionButton } from '@/components/ActionButton';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { STRINGS } from '@/constants/strings';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
+import type { MediaPermissionState } from '@/types/music';
 
 interface SettingsRowProps {
   readonly label: string;
@@ -21,14 +24,44 @@ function SettingsRow({ label, value, isLast = false }: SettingsRowProps) {
   );
 }
 
+function getPermissionLabel(state: MediaPermissionState): string {
+  switch (state) {
+    case 'granted':
+      return STRINGS.settings.permissionGranted;
+    case 'denied':
+      return STRINGS.settings.permissionDenied;
+    case 'blocked':
+      return STRINGS.settings.permissionBlocked;
+    default:
+      return STRINGS.settings.permissionUnknown;
+  }
+}
+
 export function SettingsScreen() {
   const runtimeInfo = getAppRuntimeInfo();
   const versionAction = debugEntry.useVersionPressAction();
+
+  const permissionState = useLibraryStore((state) => state.permissionState);
+  const isScanning = useLibraryStore((state) => state.isScanning);
+  const requestPermissionAndScan = useLibraryStore((state) => state.requestPermissionAndScan);
+  const refreshPermissionState = useLibraryStore((state) => state.refreshPermissionState);
 
   const environmentLabel =
     runtimeInfo.variant === 'production'
       ? STRINGS.app.productionEnvironmentBadge
       : STRINGS.app.testEnvironmentBadge;
+
+  const handlePermissionAction = () => {
+    if (permissionState === 'blocked') {
+      void Linking.openSettings();
+      return;
+    }
+    if (permissionState === 'granted') {
+      void refreshPermissionState();
+      return;
+    }
+    void requestPermissionAndScan();
+  };
 
   return (
     <ScreenContainer title={STRINGS.settings.title} subtitle={STRINGS.settings.subtitle}>
@@ -69,7 +102,7 @@ export function SettingsScreen() {
         />
         <SettingsRow
           label={STRINGS.settings.permissionsLabel}
-          value={STRINGS.settings.permissionsValue}
+          value={getPermissionLabel(permissionState)}
         />
         <SettingsRow
           label={STRINGS.settings.updatesLabel}
@@ -77,6 +110,19 @@ export function SettingsScreen() {
           isLast
         />
       </View>
+
+      <ActionButton
+        label={
+          permissionState === 'granted'
+            ? STRINGS.settings.permissionActionRefresh
+            : STRINGS.settings.permissionActionGrant
+        }
+        icon="shield-checkmark-outline"
+        variant="secondary"
+        loading={isScanning}
+        onPress={handlePermissionAction}
+        accessibilityLabel={STRINGS.accessibility.requestPermissionButton}
+      />
     </ScreenContainer>
   );
 }
