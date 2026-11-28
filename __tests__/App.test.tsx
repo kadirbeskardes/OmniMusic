@@ -142,6 +142,7 @@ describe('OmniMusic Phase 1 App shell', () => {
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.settingsTab));
     expect(screen.getByText('com.omnimusic.app.dev')).toBeTruthy();
     expect(screen.getByText('OmniMusic Test')).toBeTruthy();
+    expect(screen.getByLabelText(STRINGS.accessibility.checkUpdatesButton)).toBeTruthy();
 
     const versionButton = screen.getByLabelText(STRINGS.accessibility.versionInfoCard);
     for (let i = 0; i < 5; i += 1) {
@@ -150,5 +151,6 @@ describe('OmniMusic Phase 1 App shell', () => {
 
     expect(await screen.findByText(DEBUG_STRINGS.bannerTitle)).toBeTruthy();
     expect(await screen.findByText(DEBUG_STRINGS.databaseInspectorTitle)).toBeTruthy();
+    expect(await screen.findByText(DEBUG_STRINGS.updaterSimulatorTitle)).toBeTruthy();
   });
 });

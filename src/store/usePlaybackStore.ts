@@ -28,6 +28,8 @@ interface PlaybackState {
 
 let completedTrackSignalId: string | null = null;
 let syncedDurationTrackId: string | null = null;
+let activePlayRequestId = 0;
+let hasFinishedCurrentTrack = false;
 
 export const usePlaybackStore = create<PlaybackState>((set, get) => {
   const handleStatusUpdate = (status: AudioStatus) => {
@@ -35,13 +37,14 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     const durationMs =
       status.duration > 0 ? Math.round(status.duration * 1000) : (activeTrack?.durationMs ?? 0);
     const positionMs = Math.max(0, Math.round(status.currentTime * 1000));
+    const hasError = Boolean(status.error);
 
     set({
-      isPlaying: status.playing,
+      isPlaying: hasError ? false : status.playing,
       isLoaded: status.isLoaded,
       positionMs,
       durationMs,
-      errorMessage: status.error ? STRINGS.player.playbackFailed : get().errorMessage,
+      errorMessage: hasError ? STRINGS.player.playbackFailed : get().errorMessage,
     });
 
     if (
@@ -64,6 +67,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       if (currentIndex >= 0 && currentIndex + 1 < queue.length) {
         void get().playNext();
       } else {
+        hasFinishedCurrentTrack = true;
         set({ isPlaying: false, positionMs: 0 });
       }
     }
@@ -89,12 +93,14 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         return;
       }
 
+      const requestId = ++activePlayRequestId;
       const nextQueue = providedQueue && providedQueue.length > 0 ? providedQueue : [track];
       const matchedIndex = nextQueue.findIndex((item) => item.id === track.id);
       const resolvedIndex = matchedIndex >= 0 ? matchedIndex : 0;
 
       completedTrackSignalId = null;
       syncedDurationTrackId = null;
+      hasFinishedCurrentTrack = false;
 
       set({
         queue: nextQueue,
@@ -109,13 +115,27 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
 
       try {
         await localPlaybackService.loadAndPlay(track.localUri);
-        await runWithDatabase((db) => recordPlayHistory(db, track.id, 0));
-        await useLibraryStore.getState().refreshLibraryData();
       } catch {
-        set({
-          isPlaying: false,
-          errorMessage: STRINGS.player.playbackFailed,
-        });
+        if (requestId === activePlayRequestId) {
+          set({
+            isPlaying: false,
+            errorMessage: STRINGS.player.playbackFailed,
+          });
+        }
+        return;
+      }
+
+      if (requestId !== activePlayRequestId) {
+        return;
+      }
+
+      try {
+        await runWithDatabase((db) => recordPlayHistory(db, track.id, 0));
+        if (requestId === activePlayRequestId) {
+          await useLibraryStore.getState().refreshLibraryData();
+        }
+      } catch {
+        // Play history persistence failure must not interrupt active playback.
       }
     },
 
@@ -130,6 +150,11 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
           localPlaybackService.pause();
           set({ isPlaying: false });
         } else {
+          if (hasFinishedCurrentTrack) {
+            await localPlaybackService.seekToSeconds(0);
+            hasFinishedCurrentTrack = false;
+            completedTrackSignalId = null;
+          }
           localPlaybackService.play();
           set({ isPlaying: true, errorMessage: null });
         }
@@ -169,6 +194,8 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       const safeMs = Math.max(0, targetMs);
       try {
         await localPlaybackService.seekToSeconds(safeMs / 1000);
+        hasFinishedCurrentTrack = false;
+        completedTrackSignalId = null;
         set({ positionMs: safeMs });
       } catch {
         set({ errorMessage: STRINGS.player.playbackFailed });
@@ -176,6 +203,10 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     },
 
     disposePlayback: () => {
+      activePlayRequestId += 1;
+      completedTrackSignalId = null;
+      syncedDurationTrackId = null;
+      hasFinishedCurrentTrack = false;
       localPlaybackService.dispose();
       set({
         isPlaying: false,

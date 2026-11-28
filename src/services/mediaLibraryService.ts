@@ -9,7 +9,7 @@ import {
   requestPermissionsAsync,
 } from 'expo-media-library';
 
-import { readAudioMetadataFromFile } from '@/services/metadataParser';
+import { parseFilenameMetadata, readId3TagsFromFile } from '@/services/metadataParser';
 import type { MediaPermissionState, UpsertTrackInput } from '@/types/music';
 
 const AUDIO_SCAN_PAGE_SIZE = 100;
@@ -66,19 +66,31 @@ export async function scanLocalMediaStoreAudio(): Promise<UpsertTrackInput[]> {
       }
 
       const fallbackFilename = item.filename ?? `audio_${item.id.slice(-8)}`;
-      const metadata = await readAudioMetadataFromFile(resolvedUri, fallbackFilename);
+      const filenameFallback = parseFilenameMetadata(fallbackFilename);
+      let tags = await readId3TagsFromFile(resolvedUri);
+      let playableUri = resolvedUri;
+
+      if (!tags && resolvedUri !== item.id) {
+        const contentTags = await readId3TagsFromFile(item.id);
+        if (contentTags) {
+          tags = contentTags;
+          playableUri = item.id;
+        }
+      }
+
+      // MediaLibrary returns MediaStore.DURATION in milliseconds on Android and iOS.
       const durationMs =
-        item.duration !== null && item.duration > 0 ? Math.round(item.duration * 1000) : null;
+        item.duration !== null && item.duration > 0 ? Math.round(item.duration) : null;
 
       collected.push({
         providerId: 'local_mediastore',
         providerContentId: item.id,
-        title: metadata.title,
-        artist: metadata.artist,
-        album: metadata.album,
+        title: tags?.title ?? filenameFallback.title,
+        artist: tags?.artist ?? filenameFallback.artist,
+        album: tags?.album ?? filenameFallback.album,
         durationMs,
         artworkUri: null,
-        localUri: resolvedUri,
+        localUri: playableUri,
         playbackMode: 'local_file',
       });
     }

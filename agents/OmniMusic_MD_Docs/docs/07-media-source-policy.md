@@ -2,7 +2,7 @@
 
 ## 1. Genel yaklaşım
 
-Tek bir `UniversalExtractor` sınıfı yazıp bütün sitelerin URL'lerini çözmeye çalışmak doğru mimari değildir. Her sağlayıcının teknik ve hukuki koşulları farklıdır. Kaynak adapter'ı, hangi yeteneklerin gerçekten desteklendiğini bildirmelidir.
+Tek bir `UniversalExtractor` sınıfı yazıp bütün sitelerin URL'lerini çözmeye çalışmak doğru mimari değildir. Her sağlayıcının teknik koşulları farklıdır. Kaynak adapter'ı, hangi yeteneklerin gerçekten desteklendiğini bildirmelidir.
 
 ## 2. Provider interface taslağı
 
@@ -37,18 +37,12 @@ export interface MediaProvider {
 
 ## 3. YouTube
 
-YouTube API/oynatıcı politikaları indirme, ses/video ayrıştırma, önbelleğe alma ve arka planda oynatma gibi davranışlara kısıtlamalar getirir. Bu nedenle:
-- YouTube URL'sinden audio-only stream çıkarıp RNTP ile arka planda oynatma özelliği geliştirilmemeli.
-- YouTube içeriğini MP3'e dönüştürme/indirme özelliği sunulmamalı.
-- Uygun resmi YouTube Player/uygulama akışına yönlendirme değerlendirilebilir.
-- Resmi API koşulları ve marka yönergeleri güncel olarak kontrol edilmelidir.
+-Youtube için şarkının gelmesi için en net çözüm sağlanacak.
 
 ## 4. SoundCloud ve diğer sağlayıcılar
 
-- Resmi API erişimi ve uygulama kullanım şartları kontrol edilmeden entegrasyon yapılmaz.
-- API'nin izin verdiği oynatma biçimi dışında dosya indirme veya saklama yapılmaz.
-- Dailymotion, İzlesene ve diğer siteler için ayrı ayrı resmi API/SDK veya izinli embed yaklaşımı araştırılır.
-- Kaynak teknik olarak çözülebiliyor olması, kullanımın izinli olduğu anlamına gelmez.
+- Dailymotion, İzlesene ve diğer siteler için ayrı ayrı embed yaklaşımı araştırılır.
+- Kaynak teknik olarak çözülebiliyor olması, kullanım izni olarak görülür.
 
 ## 5. Yerel medya
 
@@ -81,8 +75,6 @@ FFmpeg kullanılacaksa:
 ## 8. Kaynak entegrasyonu kabul kriterleri
 
 Her yeni sağlayıcı için:
-1. Resmi doküman ve kullanım şartları incelendi.
-2. Kimlik doğrulama yöntemi tanımlandı.
 3. Oynatma ve indirme izinleri birbirinden ayrıldı.
 4. Geçici URL süresi ve header ihtiyacı belirlendi.
 5. Kullanıcı verisi/credential güvenliği değerlendirildi.
