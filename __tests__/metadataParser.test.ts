@@ -189,10 +189,15 @@ describe('metadataParser', () => {
     tail.set(encodeAsciiBytes('Tail Artist'), 33);
 
     const mockClose = jest.fn();
-    const handle = {
+    const handle: {
+      size: number;
+      offset: number;
+      readBytesSync: () => Uint8Array;
+      close: () => void;
+    } = {
       size: 2048,
       offset: 0,
-      readBytesSync: jest.fn(() => (handle.offset === 0 ? header : tail)),
+      readBytesSync: jest.fn((): Uint8Array => (handle.offset === 0 ? header : tail)),
       close: mockClose,
     };
     mockOpenByUri.set('file:///docs/track.mp3', () => handle);
