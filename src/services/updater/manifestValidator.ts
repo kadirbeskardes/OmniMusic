@@ -155,10 +155,7 @@ export function validateUpdateManifest(
   if (minimumAndroidSdk < 24) {
     throw new UpdateValidationError('INVALID_MANIFEST', 'minimumAndroidSdk cannot be below 24.');
   }
-  if (
-    options.currentAndroidSdk !== undefined &&
-    options.currentAndroidSdk < minimumAndroidSdk
-  ) {
+  if (options.currentAndroidSdk !== undefined && options.currentAndroidSdk < minimumAndroidSdk) {
     throw new UpdateValidationError(
       'UNSUPPORTED_ANDROID_SDK',
       `Device SDK ${options.currentAndroidSdk} is below required ${minimumAndroidSdk}.`,
