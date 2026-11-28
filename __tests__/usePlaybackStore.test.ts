@@ -130,12 +130,12 @@ describe('usePlaybackStore', () => {
   });
 
   it('ignores stale load failures from superseded playTrack calls', async () => {
-    let rejectFirst: ((err: Error) => void) | null = null;
+    const deferredFirst: { reject: ((err: Error) => void) | null } = { reject: null };
     (localPlaybackService.loadAndPlay as jest.Mock)
       .mockImplementationOnce(
         () =>
           new Promise<void>((_resolve, reject) => {
-            rejectFirst = reject;
+            deferredFirst.reject = reject;
           }),
       )
       .mockResolvedValueOnce(undefined);
@@ -144,7 +144,8 @@ describe('usePlaybackStore', () => {
     const secondPlay = usePlaybackStore.getState().playTrack(TRACK_B, [TRACK_A, TRACK_B]);
 
     await secondPlay;
-    rejectFirst?.(new Error('Old source failed'));
+    expect(deferredFirst.reject).not.toBeNull();
+    deferredFirst.reject?.(new Error('Old source failed'));
     await firstPlay;
 
     expect(usePlaybackStore.getState()).toMatchObject({

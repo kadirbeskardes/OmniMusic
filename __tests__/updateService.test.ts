@@ -56,13 +56,13 @@ function makeBridge(overrides: Partial<UpdaterRuntimeBridge> = {}): UpdaterRunti
     cancelDownload: jest.fn(() => true),
     cleanupStagedUpdates: jest.fn(async () => true),
     downloadAndVerifyApk: jest.fn(async () => ({
-      status: 'verified',
+      status: 'verified' as const,
       filePath: '/data/user/0/com.omnimusic.app.dev/files/updates/OmniMusic-0.2.0.apk',
       sha256: VALID_SHA,
       sizeBytes: 12_000_000,
       versionCode: 2,
     })),
-    installVerifiedApk: jest.fn(async () => ({ status: 'installed' })),
+    installVerifiedApk: jest.fn(async () => ({ status: 'installed' as const })),
     ...overrides,
   };
 }
