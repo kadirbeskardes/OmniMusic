@@ -41,8 +41,6 @@ OmniMusic bir müzik kataloğu veya içerik lisans sağlayıcısı değildir. Ka
 ## 4. Kapsam dışı / yasak tasarım varsayımları
 
 - Herhangi bir URL'den mutlaka MP3 çıkarılacağı vaadi.
-- Platformların erişim kontrolünü, DRM'ini, imza/oturum gereksinimlerini aşmak.
-- YouTube içeriklerini API/politika koşullarına aykırı şekilde indirmek, ses ve videoyu ayırmak, önbelleğe almak veya arka planda oynatmak.
 - Kullanıcı izni olmadan arka planda dosya indirmek.
 - Gizli sunucu, ücretli proxy veya kullanıcı hesabı parolası toplamak.
 - Sağlayıcıların HTML yapısını regex ile kazıyıp kalıcı entegrasyon olarak sunmak.

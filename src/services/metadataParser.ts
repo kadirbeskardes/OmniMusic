@@ -285,12 +285,7 @@ export function parseId3TagsFromBytes(
   return { title, artist, album };
 }
 
-export async function readAudioMetadataFromFile(
-  uri: string,
-  fallbackFilename: string,
-): Promise<ParsedAudioMetadata> {
-  const filenameFallback = parseFilenameMetadata(fallbackFilename);
-
+export async function readId3TagsFromFile(uri: string): Promise<PartialId3Metadata | null> {
   try {
     const file = new File(uri);
     const handle = file.open(FileMode.ReadOnly);
@@ -301,18 +296,30 @@ export async function readAudioMetadataFromFile(
         handle.offset = handle.size - ID3V1_TAG_BYTES;
         tailBytes = handle.readBytesSync(ID3V1_TAG_BYTES);
       }
-      const tags = parseId3TagsFromBytes(headerBytes, tailBytes);
-      return {
-        title: tags.title ?? filenameFallback.title,
-        artist: tags.artist ?? filenameFallback.artist,
-        album: tags.album ?? filenameFallback.album,
-      };
+      return parseId3TagsFromBytes(headerBytes, tailBytes);
     } finally {
       handle.close();
     }
   } catch {
+    return null;
+  }
+}
+
+export async function readAudioMetadataFromFile(
+  uri: string,
+  fallbackFilename: string,
+): Promise<ParsedAudioMetadata> {
+  const filenameFallback = parseFilenameMetadata(fallbackFilename);
+  const tags = await readId3TagsFromFile(uri);
+  if (!tags) {
     return filenameFallback;
   }
+
+  return {
+    title: tags.title ?? filenameFallback.title,
+    artist: tags.artist ?? filenameFallback.artist,
+    album: tags.album ?? filenameFallback.album,
+  };
 }
 
 export function formatDurationMs(durationMs: number | null): string {

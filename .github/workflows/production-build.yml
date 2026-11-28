@@ -18,11 +18,32 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_VARIANT: production
+      EXPO_PUBLIC_UPDATE_CERT_SHA256: ${{ vars.EXPECTED_PROD_CERT_SHA256 }}
     steps:
       - name: Checkout release commit
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Resolve production update manifest URL
+        env:
+          EXPLICIT_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL }}
+          UPDATES_REPO: ${{ vars.UPDATES_REPO }}
+        run: |
+          if [ -n "$EXPLICIT_MANIFEST_URL" ]; then
+            echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=$EXPLICIT_MANIFEST_URL" >> "$GITHUB_ENV"
+          elif [ -n "$UPDATES_REPO" ]; then
+            OWNER="${UPDATES_REPO%%/*}"
+            REPO="${UPDATES_REPO#*/}"
+            OWNER_LOWER="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+            if [ "$REPO" = "${OWNER_LOWER}.github.io" ] || [ "$REPO" = "${OWNER}.github.io" ]; then
+              echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://${OWNER_LOWER}.github.io/latest.json" >> "$GITHUB_ENV"
+            else
+              echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://${OWNER_LOWER}.github.io/${REPO}/latest.json" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json" >> "$GITHUB_ENV"
+          fi
 
       - name: Require production signing secrets
         env:
@@ -246,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$UPDATES_REPO" ] || [ -z "$UPDATES_REPO_TOKEN" ]; then
-            echo "Skipping external GitHub Pages manifest push (UPDATES_REPO / UPDATES_REPO_TOKEN not configured yet)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Using GitHub Release asset latest.json directly (no separate UPDATES_REPO configured)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 

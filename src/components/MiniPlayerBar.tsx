@@ -17,6 +17,7 @@ export function MiniPlayerBar() {
   const togglePlayPause = usePlaybackStore((state) => state.togglePlayPause);
   const playPrevious = usePlaybackStore((state) => state.playPrevious);
   const playNext = usePlaybackStore((state) => state.playNext);
+  const clearError = usePlaybackStore((state) => state.clearError);
 
   if (!currentTrack && !errorMessage) {
     return null;
@@ -31,7 +32,20 @@ export function MiniPlayerBar() {
 
   return (
     <View style={styles.container}>
-      {errorMessage ? <Text style={styles.errorBanner}>{errorMessage}</Text> : null}
+      {errorMessage ? (
+        <View style={styles.errorRow}>
+          <Text style={styles.errorBanner}>{errorMessage}</Text>
+          <Pressable
+            onPress={clearError}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={STRINGS.accessibility.dismissError}
+            style={styles.dismissErrorButton}
+          >
+            <Ionicons name="close" size={16} color={COLORS.error} />
+          </Pressable>
+        </View>
+      ) : null}
 
       {currentTrack ? (
         <>
@@ -91,12 +105,24 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.border,
     borderTopWidth: 1,
   },
-  errorBanner: {
-    ...TYPOGRAPHY.caption,
+  errorRow: {
+    alignItems: 'center',
     backgroundColor: COLORS.surface,
-    color: COLORS.error,
+    flexDirection: 'row',
+    gap: SPACING.sm,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
+  },
+  errorBanner: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.error,
+    flex: 1,
+  },
+  dismissErrorButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 28,
+    minWidth: 28,
   },
   progressTrack: {
     backgroundColor: COLORS.border,

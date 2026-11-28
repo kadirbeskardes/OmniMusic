@@ -6,6 +6,11 @@ import { ScreenContainer } from '@/components/ScreenContainer';
 import { runWithDatabase } from '@/database/client';
 import { getDatabaseInspection } from '@/database/trackRepository';
 import { DEBUG_STRINGS } from '@/debug/strings';
+import {
+  resetTestUpdaterState,
+  simulateTestUpdateError,
+  simulateTestUpdatePrompt,
+} from '@/debug/updaterSimulator';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { DatabaseInspection } from '@/types/music';
@@ -123,6 +128,40 @@ export function DebugMenuScreen() {
             />
           </View>
         ) : null}
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.updaterSimulatorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateOptionalButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdatePrompt(false)}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateMandatoryButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdatePrompt(true)}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateShaErrorButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('SHA256_MISMATCH')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateCertErrorButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('CERTIFICATE_MISMATCH')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateOfflineButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('OFFLINE_OR_TIMEOUT')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterResetButton}
+          variant="secondary"
+          onPress={resetTestUpdaterState}
+        />
       </View>
 
       <Text style={styles.sectionTitle}>{DEBUG_STRINGS.upcomingSectionTitle}</Text>

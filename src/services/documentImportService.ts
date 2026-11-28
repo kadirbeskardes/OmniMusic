@@ -43,7 +43,7 @@ export function isSupportedAudioAsset(name: string, mimeType?: string): boolean 
 }
 
 function sanitizeStoredFilename(name: string, size?: number): string {
-  const sanitized = name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const sanitized = name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
   const sizePrefix = typeof size === 'number' && size > 0 ? `${size}_` : '';
   return `${sizePrefix}${sanitized || 'track.audio'}`;
 }

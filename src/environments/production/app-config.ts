@@ -1,8 +1,8 @@
 import type { AppEnvironmentConfig } from '@/environments/types';
+import { resolveUpdateChannelConfig } from '@/environments/updateConfig';
 
 /**
  * Build-time configuration for the `release` (production) environment.
- * Update manifest URL will be set in Phase 4 once the release host is configured.
  */
 export const appEnvironmentConfig: AppEnvironmentConfig = {
   variant: 'production',
@@ -12,8 +12,8 @@ export const appEnvironmentConfig: AppEnvironmentConfig = {
   logLevel: 'warn',
   debugToolsEnabled: false,
   allowMockServices: false,
-  updateChannel: {
-    enabled: false,
-    manifestUrl: null,
-  },
+  updateChannel: resolveUpdateChannelConfig(
+    process.env.EXPO_PUBLIC_UPDATE_MANIFEST_URL,
+    process.env.EXPO_PUBLIC_UPDATE_CERT_SHA256,
+  ),
 };
