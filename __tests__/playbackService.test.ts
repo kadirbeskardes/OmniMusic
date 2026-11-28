@@ -53,8 +53,7 @@ describe('playbackService', () => {
     expect(createdPlayer.play).toHaveBeenCalledTimes(1);
 
     const listener = createdPlayer.addListener.mock.calls[0]?.[1] as
-      | ((status: AudioStatus) => void)
-      | undefined;
+      ((status: AudioStatus) => void) | undefined;
 
     const mockStatus = {
       id: 'p1',

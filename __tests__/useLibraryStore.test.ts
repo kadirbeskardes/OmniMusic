@@ -99,9 +99,7 @@ describe('useLibraryStore', () => {
       new DatabaseMigrationError('UNSUPPORTED_SCHEMA_VERSION', 'Too new', 3, 1),
     );
     await useLibraryStore.getState().initializeLibrary();
-    expect(useLibraryStore.getState().errorMessage).toBe(
-      STRINGS.errors.databaseUnsupportedVersion,
-    );
+    expect(useLibraryStore.getState().errorMessage).toBe(STRINGS.errors.databaseUnsupportedVersion);
   });
 
   it('scans MediaStore only when audio permission is granted', async () => {

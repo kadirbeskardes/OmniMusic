@@ -26,9 +26,7 @@ jest.mock('expo-file-system', () => ({
   })),
   File: jest.fn().mockImplementation((first: string | { uri: string }, second?: string) => {
     const uri =
-      typeof first === 'string'
-        ? first
-        : `${first.uri.replace(/\/$/, '')}/${String(second ?? '')}`;
+      typeof first === 'string' ? first : `${first.uri.replace(/\/$/, '')}/${String(second ?? '')}`;
     return {
       uri,
       copy: jest.fn(async (target: { uri: string }) => {

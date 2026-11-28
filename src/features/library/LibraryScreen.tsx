@@ -260,7 +260,9 @@ export function LibraryScreen() {
         <GroupTrackList
           title={selectedAlbum.title}
           subtitle={selectedAlbum.artist}
-          tracks={tracks.filter((track) => normalizeAlbumTitle(track.album) === selectedAlbum.title)}
+          tracks={tracks.filter(
+            (track) => normalizeAlbumTitle(track.album) === selectedAlbum.title,
+          )}
           currentTrackId={currentTrackId}
           isPlaying={isPlaying}
           onBack={() => setSelectedAlbum(null)}

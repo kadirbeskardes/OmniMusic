@@ -48,12 +48,7 @@ export function UpdateModal() {
   const canDismiss = !isMandatory || status === 'cancelled' || status === 'upToDate';
 
   return (
-    <Modal
-      visible={isModalVisible}
-      transparent
-      animationType="fade"
-      onRequestClose={dismissModal}
-    >
+    <Modal visible={isModalVisible} transparent animationType="fade" onRequestClose={dismissModal}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <View style={styles.headerRow}>
