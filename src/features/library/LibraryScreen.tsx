@@ -38,6 +38,7 @@ interface GroupTrackListProps {
   readonly isPlaying: boolean;
   readonly onBack: () => void;
   readonly onSelectTrack: (track: Track, queue: readonly Track[]) => void;
+  readonly onAddToQueue: (track: Track) => void;
 }
 
 function GroupTrackList({
@@ -48,6 +49,7 @@ function GroupTrackList({
   isPlaying,
   onBack,
   onSelectTrack,
+  onAddToQueue,
 }: GroupTrackListProps) {
   return (
     <View>
@@ -85,6 +87,7 @@ function GroupTrackList({
             isActive={track.id === currentTrackId}
             isPlaying={isPlaying}
             onPress={(selected) => onSelectTrack(selected, tracks)}
+            onAddToQueue={onAddToQueue}
           />
         ))
       )}
@@ -116,6 +119,7 @@ export function LibraryScreen() {
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const playTrack = usePlaybackStore((state) => state.playTrack);
+  const addToQueue = usePlaybackStore((state) => state.addToQueue);
 
   const permissionDescription =
     permissionState === 'blocked'
@@ -230,6 +234,7 @@ export function LibraryScreen() {
               isActive={track.id === currentTrackId}
               isPlaying={isPlaying}
               onPress={(selected) => void playTrack(selected, tracks)}
+              onAddToQueue={(selected) => void addToQueue(selected)}
             />
           ))}
         </View>
@@ -242,6 +247,7 @@ export function LibraryScreen() {
             isPlaying={isPlaying}
             onBack={() => setSelectedArtist(null)}
             onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+            onAddToQueue={(selected) => void addToQueue(selected)}
           />
         ) : (
           <View>
@@ -267,6 +273,7 @@ export function LibraryScreen() {
           isPlaying={isPlaying}
           onBack={() => setSelectedAlbum(null)}
           onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+          onAddToQueue={(selected) => void addToQueue(selected)}
         />
       ) : (
         <View>

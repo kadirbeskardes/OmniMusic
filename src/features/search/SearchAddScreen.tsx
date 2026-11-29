@@ -25,6 +25,7 @@ export function SearchAddScreen() {
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const playTrack = usePlaybackStore((state) => state.playTrack);
+  const addToQueue = usePlaybackStore((state) => state.addToQueue);
 
   const normalizedQuery = query.trim().toLocaleLowerCase('tr');
 
@@ -107,6 +108,7 @@ export function SearchAddScreen() {
                 isActive={track.id === currentTrackId}
                 isPlaying={isPlaying}
                 onPress={(selected) => void playTrack(selected, filteredTracks)}
+                onAddToQueue={(selected) => void addToQueue(selected)}
               />
             ))
           )}

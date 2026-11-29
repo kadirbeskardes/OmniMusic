@@ -27,6 +27,23 @@ export const STRINGS = {
     playPauseButton: (playing: boolean) => (playing ? 'Oynatmayı duraklat' : 'Oynatmayı başlat'),
     previousTrackButton: 'Önceki parça',
     nextTrackButton: 'Sonraki parça',
+    openFullPlayer: 'Tam ekran oynatıcıyı aç',
+    closeFullPlayer: 'Tam ekran oynatıcıyı kapat',
+    toggleQueueView: 'Oynatma sırasını aç veya kapat',
+    seekBar: 'Parça ilerleme çubuğu',
+    shuffleButton: (enabled: boolean) =>
+      enabled ? 'Karıştırma açık, kapatmak için dokunun' : 'Karıştırma kapalı, açmak için dokunun',
+    repeatButton: (mode: 'off' | 'all' | 'one') =>
+      mode === 'one'
+        ? 'Tekrar modu: Tek parça'
+        : mode === 'all'
+          ? 'Tekrar modu: Tüm sıra'
+          : 'Tekrar modu: Kapalı',
+    playQueueTrack: (title: string) => `${title} parçasını sıradan oynat`,
+    moveQueueTrackUp: (title: string) => `${title} parçasını sırada yukarı taşı`,
+    moveQueueTrackDown: (title: string) => `${title} parçasını sırada aşağı taşı`,
+    removeQueueTrack: (title: string) => `${title} parçasını sıradan çıkar`,
+    addToQueueButton: (title: string) => `${title} parçasını oynatma sırasına ekle`,
     dismissError: 'Hata mesajını kapat',
     backToGroupList: 'Grup listesine dön',
     checkUpdatesButton: 'Uygulama güncellemelerini kontrol et',
@@ -121,6 +138,19 @@ export const STRINGS = {
     playingStatus: 'Çalıyor',
     pausedStatus: 'Duraklatıldı',
     loadingStatus: 'Yükleniyor',
+    nowPlayingTitle: 'Şimdi Çalınıyor',
+    queueTitle: 'Oynatma Sırası',
+    queueCount: (current: number, total: number) => `${current} / ${total}`,
+    queueEmptyTitle: 'Oynatma Sırası Boş',
+    queueEmptyDescription: 'Kütüphane veya arama ekranından bir parça seçerek oynatmaya başlayın.',
+    shuffleOnLabel: 'Karıştırma Açık',
+    shuffleOffLabel: 'Karıştırma Kapalı',
+    repeatOffLabel: 'Tekrar Kapalı',
+    repeatAllLabel: 'Tümünü Tekrarla',
+    repeatOneLabel: 'Tek Parça Tekrar',
+    seekForwardLabel: '+10 sn',
+    seekBackwardLabel: '-10 sn',
+    addedToQueueBanner: (title: string) => `"${title}" oynatma sırasına eklendi.`,
     localFileMissing: 'Seçilen ses dosyasının yerel konumu bulunamadı.',
     playbackFailed: 'Ses dosyası oynatılırken bir hata oluştu.',
   },

@@ -113,12 +113,20 @@ jest.mock('expo-file-system', () => ({
 
 jest.mock('expo-audio', () => ({
   setAudioModeAsync: jest.fn(async () => {}),
-  createAudioPlayer: jest.fn(() => ({
+  createAudioPlaylist: jest.fn(() => ({
+    loop: 'none',
     play: jest.fn(),
     pause: jest.fn(),
-    replace: jest.fn(),
+    skipTo: jest.fn(),
     seekTo: jest.fn(async () => {}),
+    add: jest.fn(),
+    insert: jest.fn(),
     remove: jest.fn(),
+    clear: jest.fn(),
+    destroy: jest.fn(),
+    setActiveForLockScreen: jest.fn(),
+    updateLockScreenMetadata: jest.fn(),
+    clearLockScreenControls: jest.fn(),
     addListener: jest.fn(() => ({ remove: jest.fn() })),
   })),
 }));
@@ -152,5 +160,6 @@ describe('OmniMusic Phase 1 App shell', () => {
     expect(await screen.findByText(DEBUG_STRINGS.bannerTitle)).toBeTruthy();
     expect(await screen.findByText(DEBUG_STRINGS.databaseInspectorTitle)).toBeTruthy();
     expect(await screen.findByText(DEBUG_STRINGS.updaterSimulatorTitle)).toBeTruthy();
+    expect(await screen.findByText(DEBUG_STRINGS.playbackInspectorTitle)).toBeTruthy();
   });
 });

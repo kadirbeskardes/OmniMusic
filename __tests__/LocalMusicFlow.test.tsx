@@ -38,12 +38,20 @@ const MOCK_TRACK_ROWS = [
   },
 ];
 
-const mockPlayer = {
+const mockPlaylist = {
+  loop: 'none',
   play: jest.fn(),
   pause: jest.fn(),
-  replace: jest.fn(),
+  skipTo: jest.fn(),
   seekTo: jest.fn(async () => {}),
+  add: jest.fn(),
+  insert: jest.fn(),
   remove: jest.fn(),
+  clear: jest.fn(),
+  destroy: jest.fn(),
+  setActiveForLockScreen: jest.fn(),
+  updateLockScreenMetadata: jest.fn(),
+  clearLockScreenControls: jest.fn(),
   addListener: jest.fn(() => ({ remove: jest.fn() })),
 };
 
@@ -138,10 +146,10 @@ jest.mock('expo-file-system', () => ({
 
 jest.mock('expo-audio', () => ({
   setAudioModeAsync: jest.fn(async () => {}),
-  createAudioPlayer: jest.fn(() => mockPlayer),
+  createAudioPlaylist: jest.fn(() => mockPlaylist),
 }));
 
-describe('OmniMusic Phase 1 local library and playback flow', () => {
+describe('OmniMusic Phase 2 local library and full player flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     useAppShellStore.setState({
@@ -164,6 +172,7 @@ describe('OmniMusic Phase 1 local library and playback flow', () => {
     });
     usePlaybackStore.getState().disposePlayback();
     usePlaybackStore.setState({
+      originalQueue: [],
       queue: [],
       currentIndex: -1,
       currentTrack: null,
@@ -171,6 +180,8 @@ describe('OmniMusic Phase 1 local library and playback flow', () => {
       isLoaded: false,
       positionMs: 0,
       durationMs: 0,
+      isShuffleEnabled: false,
+      repeatMode: 'off',
       errorMessage: null,
     });
     useUpdaterStore.setState({
@@ -187,7 +198,7 @@ describe('OmniMusic Phase 1 local library and playback flow', () => {
     });
   });
 
-  it('supports search, artist drill-down, playback, and error dismiss', async () => {
+  it('supports search, artist drill-down, full player controls, queue management, and error dismiss', async () => {
     await render(<App />);
 
     expect(await screen.findByText(STRINGS.home.librarySummaryStats(2, 2, 2))).toBeTruthy();
@@ -220,15 +231,47 @@ describe('OmniMusic Phase 1 local library and playback flow', () => {
     );
     await fireEvent.press(trackRow);
 
-    const pauseButton = await screen.findByLabelText(STRINGS.accessibility.playPauseButton(true));
-    expect(mockPlayer.play).toHaveBeenCalled();
+    await screen.findByLabelText(STRINGS.accessibility.playPauseButton(true));
+    expect(mockPlaylist.play).toHaveBeenCalled();
+    expect(mockPlaylist.setActiveForLockScreen).toHaveBeenCalled();
 
-    const nextButton = screen.getByLabelText(STRINGS.accessibility.nextTrackButton);
-    await fireEvent.press(nextButton);
-    expect(mockPlayer.replace).toHaveBeenCalledWith({ uri: 'content://audio/2' });
+    // Open full player modal from MiniPlayerBar
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.openFullPlayer));
+    expect(await screen.findByText(STRINGS.player.nowPlayingTitle)).toBeTruthy();
+    expect(screen.getByText('Dönence')).toBeTruthy();
 
-    await fireEvent.press(pauseButton);
-    expect(mockPlayer.pause).toHaveBeenCalled();
+    // Test shuffle & repeat controls
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.shuffleButton(false)));
+    expect(usePlaybackStore.getState().isShuffleEnabled).toBe(true);
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.repeatButton('off')));
+    expect(usePlaybackStore.getState().repeatMode).toBe('all');
+    expect(mockPlaylist.loop).toBe('all');
+
+    // Seek via accessibility action on SeekBar
+    const seekBar = screen.getByLabelText(STRINGS.accessibility.seekBar);
+    await fireEvent(seekBar, 'accessibilityAction', { nativeEvent: { actionName: 'increment' } });
+    expect(mockPlaylist.seekTo).toHaveBeenCalledWith(10);
+
+    // Open queue view and switch track from queue
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.toggleQueueView));
+    expect(await screen.findByText(STRINGS.player.queueTitle)).toBeTruthy();
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.playQueueTrack('Solar Wind')),
+    );
+    expect(mockPlaylist.skipTo).toHaveBeenCalledWith(1);
+
+    // Close full player back to tabs
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.closeFullPlayer));
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playPauseButton(true)));
+    expect(mockPlaylist.pause).toHaveBeenCalled();
+
+    // Add to queue button on TrackRow
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.addToQueueButton('Solar Wind')),
+    );
+    expect(mockPlaylist.add).toHaveBeenCalled();
 
     await act(async () => {
       usePlaybackStore.setState({ errorMessage: STRINGS.player.playbackFailed });

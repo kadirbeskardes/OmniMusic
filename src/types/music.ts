@@ -2,6 +2,8 @@ export type LocalProviderId = 'local_mediastore' | 'local_file';
 
 export type PlaybackMode = 'local_file';
 
+export type RepeatMode = 'off' | 'all' | 'one';
+
 export interface Track {
   readonly id: string;
   readonly providerId: LocalProviderId;

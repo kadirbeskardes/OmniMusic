@@ -27,6 +27,14 @@ export const DEBUG_STRINGS = {
   updaterSimulateCertErrorButton: 'Sertifika Hatası Simüle Et',
   updaterSimulateOfflineButton: 'Ağ Hatası Simüle Et',
   updaterResetButton: 'Updater Durumunu Sıfırla',
+  playbackInspectorTitle: 'Playback Inspector (Faz 2)',
+  playbackInspectorTrackLabel: 'Aktif Parça',
+  playbackInspectorStateLabel: 'Oynatma Durumu',
+  playbackInspectorQueueLabel: 'Kuyruk / İndeks',
+  playbackInspectorModesLabel: 'Karıştırma / Tekrar',
+  playbackInspectorEmptyTrack: 'Yok',
+  playbackInspectorPlaying: 'Çalıyor',
+  playbackInspectorPaused: 'Duraklatıldı',
   upcomingSectionTitle: 'Sonraki Fazlarda Eklenecek Tanılama Araçları',
   upcomingTools: [
     {
@@ -34,8 +42,8 @@ export const DEBUG_STRINGS = {
       description: 'Kategori/seviye filtreli ve maskeli dışa aktarım destekli günlük izleyici.',
     },
     {
-      title: 'Playback & Provider Inspector',
-      description: 'Faz 2–5 oynatıcı durumu, kuyruk ve adaptör tanılama verileri.',
+      title: 'Provider Inspector',
+      description: 'Faz 5 sağlayıcı yetenekleri ve adaptör tanılama verileri.',
     },
   ],
 } as const;

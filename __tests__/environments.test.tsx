@@ -6,6 +6,26 @@ import { debugEntry as productionDebugEntry } from '@/environments/production/de
 import { appEnvironmentConfig as testConfig } from '@/environments/test/app-config';
 import { debugEntry as testDebugEntry } from '@/environments/test/debug-entry';
 
+jest.mock('expo-audio', () => ({
+  setAudioModeAsync: jest.fn(async () => {}),
+  createAudioPlaylist: jest.fn(() => ({
+    loop: 'none',
+    play: jest.fn(),
+    pause: jest.fn(),
+    skipTo: jest.fn(),
+    seekTo: jest.fn(async () => {}),
+    add: jest.fn(),
+    insert: jest.fn(),
+    remove: jest.fn(),
+    clear: jest.fn(),
+    destroy: jest.fn(),
+    setActiveForLockScreen: jest.fn(),
+    updateLockScreenMetadata: jest.fn(),
+    clearLockScreenControls: jest.fn(),
+    addListener: jest.fn(() => ({ remove: jest.fn() })),
+  })),
+}));
+
 describe('Environment isolation', () => {
   it('separates test and production application IDs, labels, and database names', () => {
     expect(testConfig.variant).toBe('test');

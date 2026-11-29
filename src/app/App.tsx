@@ -14,6 +14,7 @@ import { omniMusicNavigationTheme } from '@/theme';
 export function App() {
   useEffect(() => {
     void useLibraryStore.getState().initializeLibrary();
+    void usePlaybackStore.getState().loadPlaybackSettings();
     void useUpdaterStore
       .getState()
       .loadInitialState()
