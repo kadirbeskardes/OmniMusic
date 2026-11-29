@@ -1,0 +1,14 @@
+node_modules/
+.expo/
+dist/
+dist-prod-check/
+web-build/
+android/
+ios/
+coverage/
+agents/
+docs/
+examples/
+.github/
+OmniMusic.code-workspace
+package-lock.json

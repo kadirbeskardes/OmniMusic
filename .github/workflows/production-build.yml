@@ -1,0 +1,294 @@
+name: Production Build (release)
+
+on:
+  push:
+    branches:
+      - release
+
+permissions:
+  contents: write
+
+concurrency:
+  group: production-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release-production:
+    name: Build, Sign & Release Production APK
+    runs-on: ubuntu-latest
+    env:
+      APP_VARIANT: production
+      EXPO_PUBLIC_UPDATE_CERT_SHA256: ${{ vars.EXPECTED_PROD_CERT_SHA256 }}
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve production update manifest URL
+        env:
+          EXPLICIT_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL }}
+          UPDATES_REPO: ${{ vars.UPDATES_REPO }}
+        run: |
+          if [ -n "$EXPLICIT_MANIFEST_URL" ]; then
+            echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=$EXPLICIT_MANIFEST_URL" >> "$GITHUB_ENV"
+          elif [ -n "$UPDATES_REPO" ]; then
+            OWNER="${UPDATES_REPO%%/*}"
+            REPO="${UPDATES_REPO#*/}"
+            OWNER_LOWER="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+            if [ "$REPO" = "${OWNER_LOWER}.github.io" ] || [ "$REPO" = "${OWNER}.github.io" ]; then
+              echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://${OWNER_LOWER}.github.io/latest.json" >> "$GITHUB_ENV"
+            else
+              echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://${OWNER_LOWER}.github.io/${REPO}/latest.json" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "EXPO_PUBLIC_UPDATE_MANIFEST_URL=https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json" >> "$GITHUB_ENV"
+          fi
+
+      - name: Require production signing secrets
+        env:
+          HAS_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KS_B64" != "true" ] || [ "$HAS_KS_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "::error::Missing required production signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Static security & isolation checks
+        run: python3 .github/scripts/verify_isolation.py repo-safety
+
+      - name: Run TypeScript, lint, format, and unit tests
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run test:ci
+
+      - name: Verify production Metro bundle isolation
+        run: |
+          npm run export:prod:android
+          python3 .github/scripts/verify_isolation.py prod-bundle 'dist-prod-check/_expo/static/js/android/*.hbc'
+          rm -rf dist-prod-check
+
+      - name: Prebuild Android project for production environment
+        run: npm run prebuild:prod
+
+      - name: Verify production Android configuration
+        run: python3 .github/scripts/verify_android_config.py --variant production
+
+      - name: Remove debug signing fallback from generated release buildType
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          gradle = pathlib.Path('android/app/build.gradle')
+          text = gradle.read_text(encoding='utf-8')
+          updated, count = re.subn(
+              r'(release\s*\{[\s\S]*?)^\s*signingConfig\s+signingConfigs\.debug\r?\n',
+              r'\1',
+              text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              print('[ERROR] Expected debug signingConfig line in android/app/build.gradle release block')
+              sys.exit(1)
+          gradle.write_text(updated, encoding='utf-8')
+          print('Removed debug signing fallback from android/app/build.gradle release block')
+          PY
+
+      - name: Build unsigned production release APK
+        run: |
+          cd android
+          ./gradlew assembleRelease
+
+      - name: Sign and verify production APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.EXPECTED_PROD_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            echo "::error::Unsigned release APK not found at $UNSIGNED_APK"
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          BUILD_TOOLS_DIR="$(ls -1d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+
+          EXPO_CFG="$(npx expo config --json)"
+          VERSION_NAME="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' <<< "$EXPO_CFG")"
+          VERSION_CODE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["android"]["versionCode"])' <<< "$EXPO_CFG")"
+          MIN_SDK="$(python3 -c 'import json,sys; cfg=json.load(sys.stdin); print(next((p[1]["android"]["minSdkVersion"] for p in cfg.get("plugins",[]) if isinstance(p,list) and p[0]=="expo-build-properties"), 24))' <<< "$EXPO_CFG")"
+
+          mkdir -p release-out
+          ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
+          SIGNED_APK="release-out/OmniMusic-${VERSION_NAME}.apk"
+
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK")"
+          echo "$VERIFY_OUT"
+          CERT_SHA256="$(echo "$VERIFY_OUT" | grep -i "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk '{print tolower($NF)}')"
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Failed to extract signing certificate SHA-256 fingerprint"
+            exit 1
+          fi
+
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            NORM_EXPECTED="$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [ "$CERT_SHA256" != "$NORM_EXPECTED" ]; then
+              echo "::error::Signing certificate SHA-256 mismatch! Got $CERT_SHA256, expected $NORM_EXPECTED"
+              exit 1
+            fi
+          fi
+
+          BADGING="$("$AAPT2" dump badging "$SIGNED_APK")"
+          echo "$BADGING" | head -n 20
+          echo "$BADGING" | grep -q "package: name='com.omnimusic.app' versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'"
+          echo "$BADGING" | grep -q "application-label:'OmniMusic'"
+
+          python3 .github/scripts/verify_isolation.py prod-apk "$SIGNED_APK"
+
+          APK_SHA256="$(sha256sum "$SIGNED_APK" | awk '{print $1}')"
+          APK_BYTES="$(stat -c %s "$SIGNED_APK")"
+
+          {
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "VERSION_CODE=$VERSION_CODE"
+            echo "MIN_SDK=$MIN_SDK"
+            echo "SIGNED_APK=$SIGNED_APK"
+            echo "APK_FILE_NAME=OmniMusic-${VERSION_NAME}.apk"
+            echo "APK_SHA256=$APK_SHA256"
+            echo "APK_BYTES=$APK_BYTES"
+            echo "CERT_SHA256=$CERT_SHA256"
+          } >> "$GITHUB_ENV"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/app-release-aligned.apk"
+
+      - name: Publish GitHub Release idempotently
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION_NAME}"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_FILE_NAME}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            git fetch --tags --force >/dev/null 2>&1 || true
+            EXISTING_COMMIT="$(git rev-list -n 1 "$TAG" 2>/dev/null || true)"
+            if [ -n "$EXISTING_COMMIT" ] && [ "$EXISTING_COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::error::Release tag $TAG already exists on commit $EXISTING_COMMIT (current: $GITHUB_SHA). Bump versionName and versionCode before releasing."
+              exit 1
+            fi
+            gh release upload "$TAG" "$SIGNED_APK" --clobber
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "OmniMusic $TAG" \
+              --notes "Production release $TAG (versionCode $VERSION_CODE). SHA-256: $APK_SHA256" \
+              "$SIGNED_APK"
+          fi
+
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "APK_URL=$APK_URL" >> "$GITHUB_ENV"
+
+      - name: Generate and attach validated latest.json after release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIN_SUPPORTED_CODE: ${{ vars.MIN_SUPPORTED_VERSION_CODE || '1' }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/generate_update_manifest.py \
+            --app-id "com.omnimusic.app" \
+            --version-name "$VERSION_NAME" \
+            --version-code "$VERSION_CODE" \
+            --min-supported-version-code "$MIN_SUPPORTED_CODE" \
+            --apk-url "$APK_URL" \
+            --apk-path "$SIGNED_APK" \
+            --cert-sha256 "$CERT_SHA256" \
+            --min-sdk "$MIN_SDK" \
+            --output "release-out/latest.json"
+
+          gh release upload "$RELEASE_TAG" "release-out/latest.json" --clobber
+
+      - name: Publish latest.json to updates repository (when configured)
+        env:
+          UPDATES_REPO: ${{ vars.UPDATES_REPO }}
+          UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATES_REPO" ] || [ -z "$UPDATES_REPO_TOKEN" ]; then
+            echo "Using GitHub Release asset latest.json directly (no separate UPDATES_REPO configured)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          curl -fsSLI "$APK_URL" >/dev/null
+          WORK_DIR="$RUNNER_TEMP/updates-repo"
+          rm -rf "$WORK_DIR"
+          git clone "https://x-access-token:${UPDATES_REPO_TOKEN}@github.com/${UPDATES_REPO}.git" "$WORK_DIR"
+          cp "release-out/latest.json" "$WORK_DIR/latest.json"
+          cd "$WORK_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- latest.json; then
+            git add latest.json
+            git commit -m "chore(updates): publish latest.json for ${RELEASE_TAG}"
+            git push origin HEAD
+          fi
+          rm -rf "$WORK_DIR"
+
+      - name: Upload production release manifest artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: omnimusic-production-manifest-${{ env.RELEASE_TAG }}
+          path: release-out/latest.json
+          retention-days: 30
+          if-no-files-found: error

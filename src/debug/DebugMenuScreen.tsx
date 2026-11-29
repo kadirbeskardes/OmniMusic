@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+
+import { ActionButton } from '@/components/ActionButton';
+import { ScreenContainer } from '@/components/ScreenContainer';
+import { runWithDatabase } from '@/database/client';
+import { getDatabaseInspection } from '@/database/trackRepository';
+import { DEBUG_STRINGS } from '@/debug/strings';
+import {
+  resetTestUpdaterState,
+  simulateTestUpdateError,
+  simulateTestUpdatePrompt,
+} from '@/debug/updaterSimulator';
+import { getAppRuntimeInfo } from '@/services/appInfoService';
+import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
+import type { DatabaseInspection } from '@/types/music';
+
+interface DebugRowProps {
+  readonly label: string;
+  readonly value: string;
+}
+
+function DebugRow({ label, value }: DebugRowProps) {
+  return (
+    <View style={styles.row}>
+      <Text style={styles.rowLabel}>{label}</Text>
+      <Text style={styles.rowValue}>{value}</Text>
+    </View>
+  );
+}
+
+/**
+ * Test-only developer diagnostics screen. Excluded from production bundles by Metro.
+ */
+export function DebugMenuScreen() {
+  const runtimeInfo = getAppRuntimeInfo();
+  const [inspection, setInspection] = useState<DatabaseInspection | null>(null);
+  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const loadInspection = useCallback(async () => {
+    setIsLoading(true);
+    setInspectionError(null);
+    try {
+      const result = await runWithDatabase((db) =>
+        getDatabaseInspection(db, runtimeInfo.databaseName),
+      );
+      setInspection(result);
+    } catch {
+      setInspectionError(DEBUG_STRINGS.databaseLoadError);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [runtimeInfo.databaseName]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void runWithDatabase((db) => getDatabaseInspection(db, runtimeInfo.databaseName))
+      .then((result) => {
+        if (!cancelled) {
+          setInspection(result);
+          setInspectionError(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInspectionError(DEBUG_STRINGS.databaseLoadError);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimeInfo.databaseName]);
+
+  return (
+    <ScreenContainer title={DEBUG_STRINGS.screenTitle}>
+      <View style={styles.banner}>
+        <Text style={styles.bannerTitle}>{DEBUG_STRINGS.bannerTitle}</Text>
+        <Text style={styles.bannerBody}>{DEBUG_STRINGS.bannerDescription}</Text>
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.generalSectionTitle}</Text>
+      <View style={styles.card}>
+        <DebugRow label={DEBUG_STRINGS.labels.appLabel} value={runtimeInfo.appLabel} />
+        <DebugRow label={DEBUG_STRINGS.labels.applicationId} value={runtimeInfo.applicationId} />
+        <DebugRow
+          label={DEBUG_STRINGS.labels.version}
+          value={`${runtimeInfo.versionName} (${runtimeInfo.versionCode})`}
+        />
+        <DebugRow label={DEBUG_STRINGS.labels.variant} value={runtimeInfo.variant} />
+        <DebugRow label={DEBUG_STRINGS.labels.database} value={runtimeInfo.databaseName} />
+        <DebugRow label={DEBUG_STRINGS.labels.logLevel} value={runtimeInfo.logLevel} />
+        <DebugRow
+          label={DEBUG_STRINGS.labels.platform}
+          value={`${Platform.OS} ${String(Platform.Version)}`}
+        />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.databaseInspectorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <ActionButton
+          label={DEBUG_STRINGS.databaseRefreshButton}
+          icon="refresh-outline"
+          variant="secondary"
+          loading={isLoading}
+          onPress={() => void loadInspection()}
+        />
+
+        {inspectionError ? <Text style={styles.errorText}>{inspectionError}</Text> : null}
+
+        {inspection ? (
+          <View style={styles.card}>
+            <DebugRow
+              label={DEBUG_STRINGS.databaseSchemaVersionLabel}
+              value={String(inspection.schemaVersion)}
+            />
+            {inspection.tableCounts.map((entry) => (
+              <DebugRow key={entry.table} label={entry.table} value={String(entry.count)} />
+            ))}
+            <DebugRow
+              label={DEBUG_STRINGS.databaseRecentTracksLabel}
+              value={
+                inspection.recentTrackTitles.length > 0
+                  ? inspection.recentTrackTitles.join(', ')
+                  : DEBUG_STRINGS.databaseEmptyTracks
+              }
+            />
+          </View>
+        ) : null}
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.updaterSimulatorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateOptionalButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdatePrompt(false)}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateMandatoryButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdatePrompt(true)}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateShaErrorButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('SHA256_MISMATCH')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateCertErrorButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('CERTIFICATE_MISMATCH')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterSimulateOfflineButton}
+          variant="secondary"
+          onPress={() => simulateTestUpdateError('OFFLINE_OR_TIMEOUT')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.updaterResetButton}
+          variant="secondary"
+          onPress={resetTestUpdaterState}
+        />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.upcomingSectionTitle}</Text>
+      <View style={styles.toolList}>
+        {DEBUG_STRINGS.upcomingTools.map((tool) => (
+          <View key={tool.title} style={styles.toolCard}>
+            <Text style={styles.toolTitle}>{tool.title}</Text>
+            <Text style={styles.toolDescription}>{tool.description}</Text>
+          </View>
+        ))}
+      </View>
+    </ScreenContainer>
+  );
+}
+
+const styles = StyleSheet.create({
+  banner: {
+    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.accent,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    marginBottom: SPACING.lg,
+    padding: SPACING.md,
+  },
+  bannerTitle: {
+    ...TYPOGRAPHY.sectionTitle,
+    color: COLORS.accent,
+  },
+  bannerBody: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textPrimary,
+  },
+  sectionTitle: {
+    ...TYPOGRAPHY.sectionTitle,
+    color: COLORS.textPrimary,
+    marginBottom: SPACING.sm,
+  },
+  inspectorSection: {
+    gap: SPACING.sm,
+    marginBottom: SPACING.lg,
+  },
+  errorText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.error,
+  },
+  card: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    marginBottom: SPACING.lg,
+    overflow: 'hidden',
+  },
+  row: {
+    borderBottomColor: COLORS.border,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 4,
+  },
+  rowLabel: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  rowValue: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textPrimary,
+    flexShrink: 1,
+    marginLeft: SPACING.md,
+    textAlign: 'right',
+  },
+  toolList: {
+    gap: SPACING.sm,
+  },
+  toolCard: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    padding: SPACING.md,
+  },
+  toolTitle: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    fontWeight: '600',
+  },
+  toolDescription: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+});
