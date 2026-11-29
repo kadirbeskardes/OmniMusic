@@ -4,6 +4,8 @@ export type PlaybackMode = 'local_file';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type TrackSortOrder = 'title_asc' | 'artist_asc' | 'recent_added' | 'duration_desc';
+
 export interface Track {
   readonly id: string;
   readonly providerId: LocalProviderId;
@@ -48,6 +50,22 @@ export interface PlayHistoryEntry {
   readonly trackId: string;
   readonly playedAt: string;
   readonly positionMs: number | null;
+}
+
+export interface PlayHistoryTrackItem {
+  readonly id: string;
+  readonly track: Track;
+  readonly playedAt: string;
+  readonly positionMs: number | null;
+}
+
+export interface PlaylistSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly trackCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 export type MediaPermissionState = 'unknown' | 'granted' | 'denied' | 'blocked';

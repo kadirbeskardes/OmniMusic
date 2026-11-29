@@ -4,11 +4,13 @@ import type {
   ArtistSummary,
   DatabaseInspection,
   DatabaseTableCount,
+  PlayHistoryTrackItem,
   Track,
+  TrackSortOrder,
   UpsertTrackInput,
 } from '@/types/music';
 
-interface TrackRow {
+export interface TrackRow {
   readonly id: string;
   readonly provider_id: string;
   readonly provider_content_id: string | null;
@@ -55,7 +57,7 @@ const INSPECTION_TABLES = [
   'app_settings',
 ] as const;
 
-function mapTrackRow(row: TrackRow): Track {
+export function mapTrackRow(row: TrackRow): Track {
   const providerId = row.provider_id === 'local_file' ? 'local_file' : 'local_mediastore';
   return {
     id: row.id,
@@ -73,7 +75,7 @@ function mapTrackRow(row: TrackRow): Track {
   };
 }
 
-function createStableId(prefix: string, seed: string): string {
+export function createStableId(prefix: string, seed: string): string {
   let hashA = 2166136261;
   let hashB = 0x9e3779b9;
   for (let i = 0; i < seed.length; i += 1) {
@@ -304,6 +306,117 @@ export async function getRecentTracks(db: SqlExecutor, limit: number = 10): Prom
     [limit],
   );
   return rows.map(mapTrackRow);
+}
+
+interface FavoriteIdRow {
+  readonly track_id: string;
+}
+
+interface HistoryJoinedRow extends TrackRow {
+  readonly history_id: string;
+  readonly played_at: string;
+  readonly position_ms: number | null;
+}
+
+/**
+ * Sorts a list of tracks according to the selected library/search sort mode.
+ */
+export function sortTracks(tracks: readonly Track[], sortOrder: TrackSortOrder): Track[] {
+  const copy = [...tracks];
+  copy.sort((a, b) => {
+    if (sortOrder === 'artist_asc') {
+      const artistA = (a.artist ?? '').trim();
+      const artistB = (b.artist ?? '').trim();
+      if (artistA && !artistB) {
+        return -1;
+      }
+      if (!artistA && artistB) {
+        return 1;
+      }
+      const artistCmp = artistA.localeCompare(artistB, 'tr', { sensitivity: 'base' });
+      if (artistCmp !== 0) {
+        return artistCmp;
+      }
+    } else if (sortOrder === 'recent_added') {
+      const dateCmp = b.createdAt.localeCompare(a.createdAt);
+      if (dateCmp !== 0) {
+        return dateCmp;
+      }
+    } else if (sortOrder === 'duration_desc') {
+      const durDiff = (b.durationMs ?? 0) - (a.durationMs ?? 0);
+      if (durDiff !== 0) {
+        return durDiff;
+      }
+    }
+    return a.title.localeCompare(b.title, 'tr', { sensitivity: 'base' });
+  });
+  return copy;
+}
+
+export async function getFavoriteTrackIds(db: SqlExecutor): Promise<string[]> {
+  const rows = await db.getAllAsync<FavoriteIdRow>(
+    'SELECT track_id FROM favorites ORDER BY created_at DESC',
+    [],
+  );
+  return rows.map((row) => row.track_id);
+}
+
+export async function getFavoriteTracks(db: SqlExecutor): Promise<Track[]> {
+  const rows = await db.getAllAsync<TrackRow>(
+    `SELECT t.*
+     FROM tracks t
+     INNER JOIN favorites f ON f.track_id = t.id
+     ORDER BY f.created_at DESC`,
+    [],
+  );
+  return rows.map(mapTrackRow);
+}
+
+export async function toggleFavoriteTrack(
+  db: SqlExecutor,
+  trackId: string,
+  nowIso: string = new Date().toISOString(),
+): Promise<boolean> {
+  const existing = await db.getFirstAsync<FavoriteIdRow>(
+    'SELECT track_id FROM favorites WHERE track_id = ? LIMIT 1',
+    [trackId],
+  );
+  if (existing) {
+    await db.runAsync('DELETE FROM favorites WHERE track_id = ?', [trackId]);
+    return false;
+  }
+  await db.runAsync('INSERT INTO favorites (track_id, created_at) VALUES (?, ?)', [
+    trackId,
+    nowIso,
+  ]);
+  return true;
+}
+
+export async function getPlayHistoryItems(
+  db: SqlExecutor,
+  limit: number = 50,
+): Promise<PlayHistoryTrackItem[]> {
+  const rows = await db.getAllAsync<HistoryJoinedRow>(
+    `SELECT t.*,
+            h.id AS history_id,
+            h.played_at AS played_at,
+            h.position_ms AS position_ms
+     FROM play_history h
+     INNER JOIN tracks t ON t.id = h.track_id
+     ORDER BY h.played_at DESC
+     LIMIT ?`,
+    [limit],
+  );
+  return rows.map((row) => ({
+    id: row.history_id,
+    track: mapTrackRow(row),
+    playedAt: row.played_at,
+    positionMs: row.position_ms,
+  }));
+}
+
+export async function clearPlayHistory(db: SqlExecutor): Promise<void> {
+  await db.runAsync('DELETE FROM play_history', []);
 }
 
 export async function getDatabaseInspection(

@@ -2,10 +2,25 @@ import { STRINGS } from '@/constants/strings';
 import { runWithDatabase } from '@/database/client';
 import { DatabaseMigrationError } from '@/database/migrations';
 import {
+  addTrackToPlaylist as addTrackToPlaylistRow,
+  createPlaylist as createPlaylistRow,
+  deletePlaylist as deletePlaylistRow,
+  getAllPlaylists,
+  getPlaylistTracks,
+  moveTrackInPlaylist as moveTrackInPlaylistRow,
+  removeTrackFromPlaylist as removeTrackFromPlaylistRow,
+  updatePlaylistMetadata,
+} from '@/database/playlistRepository';
+import {
+  clearPlayHistory as clearPlayHistoryRows,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
+  getFavoriteTrackIds,
+  getFavoriteTracks,
+  getPlayHistoryItems,
   getRecentTracks,
+  toggleFavoriteTrack,
   upsertTracks,
 } from '@/database/trackRepository';
 import { pickAndStageLocalAudioFiles } from '@/services/documentImportService';
@@ -15,7 +30,7 @@ import {
   scanLocalMediaStoreAudio,
 } from '@/services/mediaLibraryService';
 import { useLibraryStore } from '@/store/useLibraryStore';
-import type { Track } from '@/types/music';
+import type { PlaylistSummary, Track } from '@/types/music';
 
 jest.mock('@/database/client', () => ({
   runWithDatabase: jest.fn(async (task: (db: unknown) => Promise<unknown>) => task({})),
@@ -26,7 +41,30 @@ jest.mock('@/database/trackRepository', () => ({
   getArtistsSummary: jest.fn(async () => []),
   getAlbumsSummary: jest.fn(async () => []),
   getRecentTracks: jest.fn(async () => []),
+  getFavoriteTrackIds: jest.fn(async () => []),
+  getFavoriteTracks: jest.fn(async () => []),
+  getPlayHistoryItems: jest.fn(async () => []),
+  toggleFavoriteTrack: jest.fn(async () => true),
+  clearPlayHistory: jest.fn(async () => {}),
   upsertTracks: jest.fn(async () => []),
+}));
+
+jest.mock('@/database/playlistRepository', () => ({
+  getAllPlaylists: jest.fn(async () => []),
+  getPlaylistTracks: jest.fn(async () => []),
+  createPlaylist: jest.fn(async () => ({
+    id: 'pl_1',
+    name: 'Favorilerim',
+    description: null,
+    trackCount: 0,
+    createdAt: '2026-11-29T00:00:00Z',
+    updatedAt: '2026-11-29T00:00:00Z',
+  })),
+  updatePlaylistMetadata: jest.fn(async () => {}),
+  deletePlaylist: jest.fn(async () => {}),
+  addTrackToPlaylist: jest.fn(async () => true),
+  removeTrackFromPlaylist: jest.fn(async () => {}),
+  moveTrackInPlaylist: jest.fn(async () => {}),
 }));
 
 jest.mock('@/services/mediaLibraryService', () => ({
@@ -66,6 +104,12 @@ describe('useLibraryStore', () => {
       artists: [],
       albums: [],
       recentTracks: [],
+      playHistory: [],
+      favoriteTrackIds: [],
+      favoriteTracks: [],
+      playlists: [],
+      activePlaylistId: null,
+      activePlaylistTracks: [],
       permissionState: 'unknown',
       isInitializing: false,
       isScanning: false,
@@ -176,5 +220,69 @@ describe('useLibraryStore', () => {
     const failed = await useLibraryStore.getState().importLocalFiles();
     expect(failed).toBeNull();
     expect(useLibraryStore.getState().errorMessage).toBe(STRINGS.errors.documentImportFailed);
+  });
+
+  it('manages favorites, history clearing, and playlist CRUD actions', async () => {
+    const mockPlaylist: PlaylistSummary = {
+      id: 'pl_1',
+      name: 'Yolculuk',
+      description: 'Uzun yol',
+      trackCount: 1,
+      createdAt: '2026-11-29T00:00:00Z',
+      updatedAt: '2026-11-29T00:00:00Z',
+    };
+
+    (toggleFavoriteTrack as jest.Mock).mockResolvedValueOnce(true);
+    (getFavoriteTrackIds as jest.Mock).mockResolvedValueOnce([SAMPLE_TRACK.id]);
+    (getFavoriteTracks as jest.Mock).mockResolvedValueOnce([SAMPLE_TRACK]);
+
+    const toggled = await useLibraryStore.getState().toggleFavorite(SAMPLE_TRACK.id);
+    expect(toggled).toBe(true);
+    expect(useLibraryStore.getState().favoriteTrackIds).toEqual([SAMPLE_TRACK.id]);
+    expect(useLibraryStore.getState().favoriteTracks).toEqual([SAMPLE_TRACK]);
+
+    await useLibraryStore.getState().clearHistory();
+    expect(clearPlayHistoryRows).toHaveBeenCalledTimes(1);
+    expect(useLibraryStore.getState().statusMessage).toBe(STRINGS.home.historyClearedMessage);
+
+    const invalidCreate = await useLibraryStore.getState().createPlaylist('   ');
+    expect(invalidCreate).toBeNull();
+    expect(useLibraryStore.getState().errorMessage).toBe(STRINGS.playlists.emptyNameError);
+
+    (createPlaylistRow as jest.Mock).mockResolvedValueOnce(mockPlaylist);
+    (getAllPlaylists as jest.Mock).mockResolvedValue([mockPlaylist]);
+    const created = await useLibraryStore.getState().createPlaylist('Yolculuk', 'Uzun yol');
+    expect(created).toEqual(mockPlaylist);
+    expect(useLibraryStore.getState().playlists).toEqual([mockPlaylist]);
+
+    (getPlaylistTracks as jest.Mock).mockResolvedValue([SAMPLE_TRACK]);
+    await useLibraryStore.getState().openPlaylist(mockPlaylist.id);
+    expect(useLibraryStore.getState().activePlaylistId).toBe(mockPlaylist.id);
+    expect(useLibraryStore.getState().activePlaylistTracks).toEqual([SAMPLE_TRACK]);
+
+    (addTrackToPlaylistRow as jest.Mock).mockResolvedValueOnce(true);
+    const added = await useLibraryStore
+      .getState()
+      .addTrackToPlaylist(mockPlaylist.id, SAMPLE_TRACK.id);
+    expect(added).toBe(true);
+    expect(useLibraryStore.getState().statusMessage).toBe(
+      STRINGS.playlists.addedToPlaylist(mockPlaylist.name),
+    );
+
+    await useLibraryStore.getState().renamePlaylist(mockPlaylist.id, 'Gece Listesi', null);
+    expect(updatePlaylistMetadata).toHaveBeenCalledWith({}, mockPlaylist.id, 'Gece Listesi', null);
+
+    await useLibraryStore.getState().movePlaylistTrack(mockPlaylist.id, 1, 0);
+    expect(moveTrackInPlaylistRow).toHaveBeenCalledWith({}, mockPlaylist.id, 1, 0);
+
+    await useLibraryStore.getState().removeTrackFromPlaylist(mockPlaylist.id, SAMPLE_TRACK.id);
+    expect(removeTrackFromPlaylistRow).toHaveBeenCalledWith({}, mockPlaylist.id, SAMPLE_TRACK.id);
+
+    (getPlayHistoryItems as jest.Mock).mockResolvedValue([]);
+    (getAllPlaylists as jest.Mock).mockResolvedValue([]);
+    await useLibraryStore.getState().deletePlaylist(mockPlaylist.id);
+    expect(deletePlaylistRow).toHaveBeenCalledWith({}, mockPlaylist.id);
+    expect(useLibraryStore.getState().activePlaylistId).toBeNull();
+    expect(useLibraryStore.getState().statusMessage).toBe(STRINGS.playlists.playlistDeleted);
   });
 });
