@@ -12,6 +12,7 @@ import {
   simulateTestUpdatePrompt,
 } from '@/debug/updaterSimulator';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
+import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { DatabaseInspection } from '@/types/music';
 
@@ -34,6 +35,12 @@ function DebugRow({ label, value }: DebugRowProps) {
  */
 export function DebugMenuScreen() {
   const runtimeInfo = getAppRuntimeInfo();
+  const currentTrack = usePlaybackStore((state) => state.currentTrack);
+  const isPlaying = usePlaybackStore((state) => state.isPlaying);
+  const queue = usePlaybackStore((state) => state.queue);
+  const currentIndex = usePlaybackStore((state) => state.currentIndex);
+  const isShuffleEnabled = usePlaybackStore((state) => state.isShuffleEnabled);
+  const repeatMode = usePlaybackStore((state) => state.repeatMode);
   const [inspection, setInspection] = useState<DatabaseInspection | null>(null);
   const [inspectionError, setInspectionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -161,6 +168,30 @@ export function DebugMenuScreen() {
           label={DEBUG_STRINGS.updaterResetButton}
           variant="secondary"
           onPress={resetTestUpdaterState}
+        />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.playbackInspectorTitle}</Text>
+      <View style={styles.card}>
+        <DebugRow
+          label={DEBUG_STRINGS.playbackInspectorTrackLabel}
+          value={currentTrack?.title ?? DEBUG_STRINGS.playbackInspectorEmptyTrack}
+        />
+        <DebugRow
+          label={DEBUG_STRINGS.playbackInspectorStateLabel}
+          value={
+            isPlaying
+              ? DEBUG_STRINGS.playbackInspectorPlaying
+              : DEBUG_STRINGS.playbackInspectorPaused
+          }
+        />
+        <DebugRow
+          label={DEBUG_STRINGS.playbackInspectorQueueLabel}
+          value={`${queue.length} / ${currentIndex}`}
+        />
+        <DebugRow
+          label={DEBUG_STRINGS.playbackInspectorModesLabel}
+          value={`${isShuffleEnabled ? 'shuffle' : 'linear'} / ${repeatMode}`}
         />
       </View>
 

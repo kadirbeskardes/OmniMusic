@@ -11,44 +11,54 @@ interface TrackRowProps {
   readonly isActive: boolean;
   readonly isPlaying: boolean;
   readonly onPress: (track: Track) => void;
+  readonly onAddToQueue?: (track: Track) => void;
 }
 
-export function TrackRow({ track, isActive, isPlaying, onPress }: TrackRowProps) {
+export function TrackRow({ track, isActive, isPlaying, onPress, onAddToQueue }: TrackRowProps) {
   const artistName = track.artist ?? STRINGS.common.unknownArtist;
   const subtitle = track.album ? `${artistName} · ${track.album}` : artistName;
   const durationLabel = formatDurationMs(track.durationMs);
 
   return (
-    <Pressable
-      onPress={() => onPress(track)}
-      accessibilityRole="button"
-      accessibilityState={{ selected: isActive }}
-      accessibilityLabel={STRINGS.accessibility.trackRow(track.title, artistName)}
-      style={({ pressed }) => [
-        styles.row,
-        isActive ? styles.rowActive : null,
-        pressed ? styles.rowPressed : null,
-      ]}
-    >
-      <View style={[styles.iconBox, isActive ? styles.iconBoxActive : null]}>
-        <Ionicons
-          name={isActive && isPlaying ? 'volume-high' : 'musical-note'}
-          size={18}
-          color={isActive ? COLORS.accent : COLORS.textSecondary}
-        />
-      </View>
+    <View style={[styles.row, isActive ? styles.rowActive : null]}>
+      <Pressable
+        onPress={() => onPress(track)}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isActive }}
+        accessibilityLabel={STRINGS.accessibility.trackRow(track.title, artistName)}
+        style={({ pressed }) => [styles.mainArea, pressed ? styles.rowPressed : null]}
+      >
+        <View style={[styles.iconBox, isActive ? styles.iconBoxActive : null]}>
+          <Ionicons
+            name={isActive && isPlaying ? 'volume-high' : 'musical-note'}
+            size={18}
+            color={isActive ? COLORS.accent : COLORS.textSecondary}
+          />
+        </View>
 
-      <View style={styles.textColumn}>
-        <Text style={[styles.title, isActive ? styles.titleActive : null]} numberOfLines={1}>
-          {track.title}
-        </Text>
-        <Text style={styles.subtitle} numberOfLines={1}>
-          {subtitle}
-        </Text>
-      </View>
+        <View style={styles.textColumn}>
+          <Text style={[styles.title, isActive ? styles.titleActive : null]} numberOfLines={1}>
+            {track.title}
+          </Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
 
-      <Text style={styles.duration}>{durationLabel}</Text>
-    </Pressable>
+        <Text style={styles.duration}>{durationLabel}</Text>
+      </Pressable>
+
+      {onAddToQueue ? (
+        <Pressable
+          onPress={() => onAddToQueue(track)}
+          accessibilityRole="button"
+          accessibilityLabel={STRINGS.accessibility.addToQueueButton(track.title)}
+          style={({ pressed }) => [styles.queueButton, pressed ? styles.rowPressed : null]}
+        >
+          <Ionicons name="add-circle-outline" size={20} color={COLORS.textSecondary} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -60,15 +70,21 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     borderWidth: 1,
     flexDirection: 'row',
-    gap: SPACING.md,
     marginBottom: SPACING.sm,
     minHeight: LAYOUT.minTouchTarget + 12,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
   },
   rowActive: {
     backgroundColor: COLORS.surfaceElevated,
     borderColor: COLORS.accent,
+  },
+  mainArea: {
+    alignItems: 'center',
+    flex: 1,
+    flexDirection: 'row',
+    gap: SPACING.md,
+    paddingVertical: SPACING.sm,
   },
   rowPressed: {
     opacity: 0.84,
@@ -104,5 +120,12 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.caption,
     color: COLORS.textMuted,
     marginLeft: SPACING.sm,
+    marginRight: SPACING.xs,
+  },
+  queueButton: {
+    alignItems: 'center',
+    height: LAYOUT.minTouchTarget,
+    justifyContent: 'center',
+    width: LAYOUT.minTouchTarget,
   },
 });

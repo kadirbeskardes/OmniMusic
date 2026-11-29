@@ -50,7 +50,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         {
           microphonePermission: false,
           recordAudioAndroid: false,
-          enableBackgroundPlayback: false,
+          enableBackgroundPlayback: true,
           enableBackgroundRecording: false,
         },
       ],

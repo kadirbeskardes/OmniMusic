@@ -10,4 +10,5 @@ export type MainTabParamList = {
 
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList>;
+  Player: undefined;
 } & Record<string, undefined | NavigatorScreenParams<MainTabParamList>>;

@@ -1,18 +1,24 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { STRINGS } from '@/constants/strings';
+import type { RootStackParamList } from '@/navigation/types';
 import { formatDurationMs } from '@/services/metadataParser';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 
 export function MiniPlayerBar() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+
   const currentTrack = usePlaybackStore((state) => state.currentTrack);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const positionMs = usePlaybackStore((state) => state.positionMs);
   const durationMs = usePlaybackStore((state) => state.durationMs);
   const queue = usePlaybackStore((state) => state.queue);
   const currentIndex = usePlaybackStore((state) => state.currentIndex);
+  const repeatMode = usePlaybackStore((state) => state.repeatMode);
   const errorMessage = usePlaybackStore((state) => state.errorMessage);
   const togglePlayPause = usePlaybackStore((state) => state.togglePlayPause);
   const playPrevious = usePlaybackStore((state) => state.playPrevious);
@@ -25,7 +31,9 @@ export function MiniPlayerBar() {
 
   const progressRatio = durationMs > 0 ? Math.min(1, Math.max(0, positionMs / durationMs)) : 0;
   const artistText = currentTrack?.artist ?? STRINGS.common.unknownArtist;
-  const hasNext = currentIndex >= 0 && currentIndex + 1 < queue.length;
+  const hasNext =
+    (currentIndex >= 0 && currentIndex + 1 < queue.length) ||
+    (repeatMode === 'all' && queue.length > 0);
   const timeText = `${formatDurationMs(positionMs)} / ${formatDurationMs(
     durationMs > 0 ? durationMs : (currentTrack?.durationMs ?? null),
   )}`;
@@ -54,14 +62,19 @@ export function MiniPlayerBar() {
           </View>
 
           <View style={styles.contentRow}>
-            <View style={styles.infoColumn}>
+            <Pressable
+              onPress={() => navigation.navigate('Player')}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.openFullPlayer}
+              style={styles.infoColumn}
+            >
               <Text style={styles.title} numberOfLines={1}>
                 {currentTrack.title}
               </Text>
               <Text style={styles.subtitle} numberOfLines={1}>
                 {`${artistText} · ${timeText}`}
               </Text>
-            </View>
+            </Pressable>
 
             <View style={styles.controlsRow}>
               <Pressable
@@ -143,6 +156,8 @@ const styles = StyleSheet.create({
   infoColumn: {
     flex: 1,
     gap: 2,
+    justifyContent: 'center',
+    minHeight: LAYOUT.minTouchTarget,
   },
   title: {
     ...TYPOGRAPHY.body,
