@@ -35,14 +35,15 @@ Bu workflow APK'yı kullanıcılara dağıtmaz ve GitHub Release yayımlamaz.
 2. Lockfile'a uygun bağımlılıkları kur.
 3. Test environment yapılandırmasını seç.
 4. Test flavor APK'sını derle.
-5. Test application ID, test label ve test imzasını doğrula.
+5. Test application ID, test label, test imzası ve test güncelleme kanalı gömülü değerlerini doğrula.
 6. Debug araçlarının test paketinde bulunduğunu smoke test veya paket kontrolüyle doğrula.
-7. APK'yı GitHub Actions Artifact olarak yükle.
+7. APK'yı GitHub Actions Artifact ve ayrı `test-latest` GitHub Pre-release (`--prerelease`) varlığı olarak yükle.
+8. Test manifestini (`updates/test/update-manifest.json`) `test-latest` pre-release varlığına ve (etkinse) GitHub Pages (`Source: GitHub Actions`) veya `UPDATES_REPO` test yoluna yayınla.
 
 Bu workflow:
 
 - Production keystore kullanmaz.
-- GitHub Release oluşturmaz.
+- Production `v*` release oluşturmaz ve `releases/latest` işaretçisine dokunmaz.
 - Production `latest.json` dosyasını güncellemez.
 - `release` branch'ine commit/merge yapmaz.
 
