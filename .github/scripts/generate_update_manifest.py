@@ -12,7 +12,10 @@ import re
 import sys
 
 HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
-EXPECTED_PROD_APP_ID = 'com.omnimusic.app'
+EXPECTED_APP_IDS: dict[str, str] = {
+    'production': 'com.omnimusic.app',
+    'test': 'com.omnimusic.app.dev',
+}
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -31,7 +34,8 @@ def normalize_cert_sha256(value: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Generate validated latest.json manifest.')
+    parser = argparse.ArgumentParser(description='Generate validated update manifest JSON.')
+    parser.add_argument('--variant', choices=sorted(EXPECTED_APP_IDS.keys()), default='production')
     parser.add_argument('--app-id', required=True)
     parser.add_argument('--version-name', required=True)
     parser.add_argument('--version-code', type=int, required=True)
@@ -45,8 +49,9 @@ def main() -> int:
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
 
-    if args.app_id != EXPECTED_PROD_APP_ID:
-        print(f'[ERROR] Manifest appId must be {EXPECTED_PROD_APP_ID}, got {args.app_id}')
+    expected_app_id = EXPECTED_APP_IDS[args.variant]
+    if args.app_id != expected_app_id:
+        print(f'[ERROR] Manifest appId for {args.variant} must be {expected_app_id}, got {args.app_id}')
         return 1
     if args.version_code <= 0:
         print(f'[ERROR] versionCode must be positive, got {args.version_code}')
@@ -95,7 +100,8 @@ def main() -> int:
             print('[ERROR] releaseNotes must be a JSON array of strings')
             return 1
     else:
-        notes = [f'OmniMusic {args.version_name} sürümü.']
+        app_label = 'OmniMusic' if args.variant == 'production' else 'OmniMusic Test'
+        notes = [f'{app_label} {args.version_name} sürümü.']
 
     manifest = {
         'schemaVersion': 1,

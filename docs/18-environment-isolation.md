@@ -15,8 +15,8 @@ Ortam seçimi çalışma zamanında kullanıcı tarafından değiştirilen bir a
 | Application ID | `com.omnimusic.app.dev` | `com.omnimusic.app` |
 | Uygulama etiketi | `OmniMusic Test` | `OmniMusic` |
 | Build variant | `testRelease` | `productionRelease` |
-| İmzalama | Ayrı test key'i | Kalıcı production key'i |
-| Güncelleme kanalı | Test; tercihen kapalı/manuel | Production `latest.json` |
+| İmzalama | Expo test debug keystore (`debug.keystore`) | Kalıcı production key'i |
+| Güncelleme kanalı | Test (`updates/test/update-manifest.json` + `test-latest` pre-release) | Production `latest.json` |
 | Debug araçları | Dahil | Bundle dışında |
 
 Android'de farklı `applicationId` kullanılması iki uygulamanın aynı cihazda yan yana kurulmasını ve verilerinin birbirinden ayrılmasını sağlar.
@@ -80,9 +80,8 @@ Farklı application ID'ler Android'in uygulama sandbox'larını ayırır. Yine d
 ## 6. Güncelleme izolasyonu
 
 - Production uygulaması yalnızca production manifestini kontrol eder.
-- Test uygulaması production `latest.json` dosyasını değiştiremez.
-- Test build'leri varsayılan olarak GitHub Actions Artifacts üzerinden dağıtılır; production Releases alanına gönderilmez.
-- Test için ileride otomatik güncelleme gerekirse ayrı manifest, ayrı kanal ve ayrı yayın iş akışı eklenir.
+- Test uygulaması production `latest.json` dosyasını veya production `v*` / `releases/latest` sürümlerini değiştiremez.
+- Test build'leri GitHub Actions Artifacts yanında yalnızca ayrı `test-latest` GitHub Pre-release (`--prerelease`) ve `updates/test/update-manifest.json` kanalı üzerinden dağıtılır.
 - Production manifesti ancak APK başarıyla derlenip imza/hash doğrulaması tamamlandıktan sonra güncellenir.
 
 ## 7. Secret ve imza güvenliği
