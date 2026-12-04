@@ -6,9 +6,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyStateCard } from '@/components/EmptyStateCard';
 import { FeedbackBanner } from '@/components/FeedbackBanner';
+import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { SeekBar } from '@/components/SeekBar';
 import { STRINGS } from '@/constants/strings';
 import { formatDurationMs } from '@/services/metadataParser';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { RepeatMode } from '@/types/music';
@@ -27,8 +29,13 @@ function getRepeatLabel(mode: RepeatMode): string {
 export function PlayerScreen() {
   const navigation = useNavigation();
   const [showQueue, setShowQueue] = useState(false);
+  const [showPlaylistModal, setShowPlaylistModal] = useState(false);
+
+  const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
+  const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
 
   const currentTrack = usePlaybackStore((state) => state.currentTrack);
+  const isCurrentFavorite = currentTrack ? favoriteTrackIds.includes(currentTrack.id) : false;
   const queue = usePlaybackStore((state) => state.queue);
   const currentIndex = usePlaybackStore((state) => state.currentIndex);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
@@ -207,6 +214,36 @@ export function PlayerScreen() {
             </Text>
           </View>
 
+          {currentTrack ? (
+            <View style={styles.quickActionsRow}>
+              <Pressable
+                onPress={() => void toggleFavorite(currentTrack.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isCurrentFavorite }}
+                accessibilityLabel={STRINGS.accessibility.toggleFavoriteButton(
+                  currentTrack.title,
+                  isCurrentFavorite,
+                )}
+                style={[styles.modeButton, isCurrentFavorite ? styles.modeButtonActive : null]}
+              >
+                <Ionicons
+                  name={isCurrentFavorite ? 'heart' : 'heart-outline'}
+                  size={22}
+                  color={isCurrentFavorite ? COLORS.accent : COLORS.textSecondary}
+                />
+              </Pressable>
+
+              <Pressable
+                onPress={() => setShowPlaylistModal(true)}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.addToPlaylistButton(currentTrack.title)}
+                style={styles.modeButton}
+              >
+                <Ionicons name="list-outline" size={22} color={COLORS.textSecondary} />
+              </Pressable>
+            </View>
+          ) : null}
+
           <View style={styles.seekSection}>
             <SeekBar
               positionMs={positionMs}
@@ -280,6 +317,12 @@ export function PlayerScreen() {
           <Text style={styles.modeSummary}>{`${shuffleLabel} · ${repeatLabel}`}</Text>
         </ScrollView>
       )}
+
+      <PlaylistPickerModal
+        visible={showPlaylistModal}
+        track={currentTrack}
+        onClose={() => setShowPlaylistModal(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -372,6 +415,13 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.caption,
     color: COLORS.textMuted,
     textAlign: 'center',
+  },
+  quickActionsRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: SPACING.md,
+    justifyContent: 'center',
+    marginBottom: SPACING.md,
   },
   seekSection: {
     marginBottom: SPACING.lg,

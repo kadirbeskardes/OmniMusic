@@ -70,17 +70,110 @@ jest.mock('expo-constants', () => ({
   },
 }));
 
+const flowFavorites: { track_id: string; created_at: string }[] = [];
+const flowPlaylists: {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+}[] = [];
+const flowPlaylistTracks: { playlist_id: string; track_id: string; position: number }[] = [];
+const flowHistory: {
+  id: string;
+  track_id: string;
+  played_at: string;
+  position_ms: number | null;
+}[] = [];
+
 jest.mock('expo-sqlite', () => ({
   openDatabaseAsync: jest.fn(async () => ({
     execAsync: jest.fn(async () => {}),
-    runAsync: jest.fn(async () => ({ lastInsertRowId: 1, changes: 1 })),
-    getFirstAsync: jest.fn(async (sql: string) => {
+    runAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.startsWith('INSERT INTO favorites')) {
+        flowFavorites.push({ track_id: String(params[0]), created_at: String(params[1]) });
+      } else if (sql.startsWith('DELETE FROM favorites WHERE track_id = ?')) {
+        const idx = flowFavorites.findIndex((item) => item.track_id === params[0]);
+        if (idx >= 0) flowFavorites.splice(idx, 1);
+      } else if (sql.startsWith('INSERT INTO playlists')) {
+        flowPlaylists.push({
+          id: String(params[0]),
+          name: String(params[1]),
+          description: (params[2] as string | null) ?? null,
+          created_at: String(params[3]),
+          updated_at: String(params[4]),
+        });
+      } else if (sql.startsWith('UPDATE playlists') && sql.includes('SET name = ?')) {
+        const target = flowPlaylists.find((p) => p.id === params[3]);
+        if (target) {
+          target.name = String(params[0]);
+          target.description = (params[1] as string | null) ?? null;
+          target.updated_at = String(params[2]);
+        }
+      } else if (sql.startsWith('UPDATE playlists SET updated_at = ?')) {
+        const target = flowPlaylists.find((p) => p.id === params[1]);
+        if (target) target.updated_at = String(params[0]);
+      } else if (sql.startsWith('DELETE FROM playlists WHERE id = ?')) {
+        const id = String(params[0]);
+        for (let i = flowPlaylists.length - 1; i >= 0; i -= 1) {
+          if (flowPlaylists[i]?.id === id) flowPlaylists.splice(i, 1);
+        }
+        for (let i = flowPlaylistTracks.length - 1; i >= 0; i -= 1) {
+          if (flowPlaylistTracks[i]?.playlist_id === id) flowPlaylistTracks.splice(i, 1);
+        }
+      } else if (sql.startsWith('INSERT INTO playlist_tracks')) {
+        flowPlaylistTracks.push({
+          playlist_id: String(params[0]),
+          track_id: String(params[1]),
+          position: Number(params[2]),
+        });
+      } else if (
+        sql.startsWith('DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?')
+      ) {
+        const idx = flowPlaylistTracks.findIndex(
+          (item) => item.playlist_id === params[0] && item.track_id === params[1],
+        );
+        if (idx >= 0) flowPlaylistTracks.splice(idx, 1);
+      } else if (sql.startsWith('UPDATE playlist_tracks SET position = ?')) {
+        const item = flowPlaylistTracks.find(
+          (pt) => pt.playlist_id === params[1] && pt.track_id === params[2],
+        );
+        if (item) item.position = Number(params[0]);
+      } else if (sql.startsWith('INSERT INTO play_history')) {
+        flowHistory.push({
+          id: String(params[0]),
+          track_id: String(params[1]),
+          played_at: String(params[2]),
+          position_ms: (params[3] as number | null) ?? null,
+        });
+      } else if (sql.startsWith('DELETE FROM play_history')) {
+        flowHistory.length = 0;
+      }
+      return { lastInsertRowId: 1, changes: 1 };
+    }),
+    getFirstAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
       if (sql === 'PRAGMA user_version') {
-        return { user_version: 1 };
+        return { user_version: 2 };
+      }
+      if (sql.includes('SELECT track_id FROM favorites WHERE track_id = ?')) {
+        const found = flowFavorites.find((f) => f.track_id === params[0]);
+        return found ? { track_id: found.track_id } : null;
+      }
+      if (sql.includes('SELECT track_id FROM playlist_tracks WHERE playlist_id = ?')) {
+        const found = flowPlaylistTracks.find(
+          (pt) => pt.playlist_id === params[0] && pt.track_id === params[1],
+        );
+        return found ? { track_id: found.track_id } : null;
+      }
+      if (sql.includes('SELECT MAX(position) AS max_pos FROM playlist_tracks')) {
+        const matching = flowPlaylistTracks.filter((pt) => pt.playlist_id === params[0]);
+        return {
+          max_pos: matching.length > 0 ? Math.max(...matching.map((m) => m.position)) : null,
+        };
       }
       return null;
     }),
-    getAllAsync: jest.fn(async (sql: string) => {
+    getAllAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
       if (sql.includes('AS artist_name')) {
         return [
           { artist_name: 'Baris Manco', track_count: 1 },
@@ -93,8 +186,65 @@ jest.mock('expo-sqlite', () => ({
           { album_title: null, artist_name: null, track_count: 1 },
         ];
       }
-      if (sql.includes('INNER JOIN')) {
-        return [];
+      if (sql.startsWith('SELECT track_id FROM favorites')) {
+        return [...flowFavorites]
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .map((f) => ({ track_id: f.track_id }));
+      }
+      if (sql.includes('INNER JOIN favorites f')) {
+        return [...flowFavorites]
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .map((f) => MOCK_TRACK_ROWS.find((t) => t.id === f.track_id))
+          .filter(Boolean);
+      }
+      if (sql.includes('FROM playlists p')) {
+        return [...flowPlaylists]
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+          .map((p) => ({
+            ...p,
+            track_count: flowPlaylistTracks.filter((pt) => pt.playlist_id === p.id).length,
+          }));
+      }
+      if (sql.includes('FROM playlist_tracks pt') && sql.includes('INNER JOIN tracks t')) {
+        return flowPlaylistTracks
+          .filter((pt) => pt.playlist_id === params[0])
+          .sort((a, b) => a.position - b.position)
+          .map((pt) => MOCK_TRACK_ROWS.find((t) => t.id === pt.track_id))
+          .filter(Boolean);
+      }
+      if (sql.startsWith('SELECT track_id FROM playlist_tracks WHERE playlist_id = ?')) {
+        return flowPlaylistTracks
+          .filter((pt) => pt.playlist_id === params[0])
+          .sort((a, b) => a.position - b.position)
+          .map((pt) => ({ track_id: pt.track_id }));
+      }
+      if (sql.includes('FROM play_history h') && sql.includes('h.id AS history_id')) {
+        return [...flowHistory]
+          .sort((a, b) => b.played_at.localeCompare(a.played_at))
+          .map((entry) => {
+            const track = MOCK_TRACK_ROWS.find((t) => t.id === entry.track_id);
+            return track
+              ? {
+                  ...track,
+                  history_id: entry.id,
+                  played_at: entry.played_at,
+                  position_ms: entry.position_ms,
+                }
+              : null;
+          })
+          .filter(Boolean);
+      }
+      if (sql.includes('INNER JOIN') && sql.includes('play_history')) {
+        const latestByTrack = new Map<string, string>();
+        for (const entry of flowHistory) {
+          const prev = latestByTrack.get(entry.track_id);
+          if (!prev || entry.played_at > prev) {
+            latestByTrack.set(entry.track_id, entry.played_at);
+          }
+        }
+        return MOCK_TRACK_ROWS.filter((t) => latestByTrack.has(t.id)).sort((a, b) =>
+          (latestByTrack.get(b.id) ?? '').localeCompare(latestByTrack.get(a.id) ?? ''),
+        );
       }
       if (sql.startsWith('SELECT * FROM tracks')) {
         return MOCK_TRACK_ROWS;
@@ -149,11 +299,17 @@ jest.mock('expo-audio', () => ({
   createAudioPlaylist: jest.fn(() => mockPlaylist),
 }));
 
-describe('OmniMusic Phase 2 local library and full player flow', () => {
+describe('OmniMusic local library, full player, and playlist flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    flowFavorites.length = 0;
+    flowPlaylists.length = 0;
+    flowPlaylistTracks.length = 0;
+    flowHistory.length = 0;
+
     useAppShellStore.setState({
       libraryFilter: 'tracks',
+      librarySortOrder: 'title_asc',
       selectedArtist: null,
       selectedAlbum: null,
     });
@@ -162,6 +318,12 @@ describe('OmniMusic Phase 2 local library and full player flow', () => {
       artists: [],
       albums: [],
       recentTracks: [],
+      playHistory: [],
+      favoriteTrackIds: [],
+      favoriteTracks: [],
+      playlists: [],
+      activePlaylistId: null,
+      activePlaylistTracks: [],
       permissionState: 'unknown',
       isInitializing: false,
       isScanning: false,
@@ -282,5 +444,91 @@ describe('OmniMusic Phase 2 local library and full player flow', () => {
     const dismissButton = screen.getByLabelText(STRINGS.accessibility.dismissError);
     await fireEvent.press(dismissButton);
     expect(screen.queryByText(STRINGS.player.playbackFailed)).toBeNull();
+  });
+
+  it('supports Phase 3 favorites, sort modes, playlists CRUD/reorder, and history clearing', async () => {
+    await render(<App />);
+    expect(await screen.findByText(STRINGS.home.librarySummaryStats(2, 2, 2))).toBeTruthy();
+
+    // Open Library tab and switch sort order
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.libraryTab));
+    await fireEvent.press(
+      screen.getByLabelText(
+        STRINGS.accessibility.sortOrderOption(STRINGS.library.sortOptions.duration_desc),
+      ),
+    );
+    expect(useAppShellStore.getState().librarySortOrder).toBe('duration_desc');
+
+    // Favorite Midnight Echo and verify in Favorites tab
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.toggleFavoriteButton('Midnight Echo', false)),
+    );
+    await screen.findByLabelText(STRINGS.accessibility.toggleFavoriteButton('Midnight Echo', true));
+
+    await fireEvent.press(
+      screen.getByLabelText(
+        STRINGS.accessibility.libraryFilterTab(STRINGS.library.filters.favorites),
+      ),
+    );
+    expect(screen.getByText('Midnight Echo')).toBeTruthy();
+    expect(screen.queryByText('Solar Wind')).toBeNull();
+
+    // Play favorite track so play history is populated
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.trackRow('Midnight Echo', 'Baris Manco')),
+    );
+    await screen.findByLabelText(STRINGS.accessibility.playPauseButton(true));
+
+    // Verify Home tab shows favorites & history and can clear play history
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.homeTab));
+    expect(await screen.findByLabelText(STRINGS.accessibility.clearHistoryButton)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearHistoryButton));
+    expect(await screen.findByText(STRINGS.home.historyClearedMessage)).toBeTruthy();
+
+    // Switch to Playlists tab and create, populate, reorder, rename, play all, and delete a playlist
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playlistsTab));
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.createPlaylistButton));
+    await fireEvent.changeText(
+      screen.getByLabelText(STRINGS.playlists.namePlaceholder),
+      'Test Listesi',
+    );
+    await fireEvent.press(screen.getByText(STRINGS.playlists.createButton));
+
+    const playlistCard = await screen.findByLabelText('Test Listesi');
+    await fireEvent.press(playlistCard);
+    expect(await screen.findByText(STRINGS.playlists.emptyTracksTitle)).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.addTracksToPlaylistButton));
+    await fireEvent.press(
+      await screen.findByLabelText(STRINGS.accessibility.trackRow('Midnight Echo', 'Baris Manco')),
+    );
+    await fireEvent.press(
+      screen.getByLabelText(
+        STRINGS.accessibility.trackRow('Solar Wind', STRINGS.common.unknownArtist),
+      ),
+    );
+    await fireEvent.press(screen.getByLabelText(STRINGS.playlists.closeButton));
+
+    expect(
+      await screen.findByLabelText(STRINGS.accessibility.movePlaylistTrackUp('Solar Wind')),
+    ).toBeTruthy();
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.movePlaylistTrackUp('Solar Wind')),
+    );
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playAllPlaylistButton));
+    expect(mockPlaylist.play).toHaveBeenCalled();
+
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.removeTrackFromPlaylistButton('Midnight Echo')),
+    );
+    expect(
+      screen.queryByLabelText(STRINGS.accessibility.removeTrackFromPlaylistButton('Midnight Echo')),
+    ).toBeNull();
+
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.deletePlaylistButton('Test Listesi')),
+    );
+    expect(await screen.findByText(STRINGS.playlists.playlistDeleted)).toBeTruthy();
   });
 });
