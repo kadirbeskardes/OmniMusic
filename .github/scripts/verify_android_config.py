@@ -33,13 +33,22 @@ def main() -> int:
     spec = EXPECTED[args.variant]
 
     gradle_path = pathlib.Path('android/app/build.gradle')
+    wrapper_path = pathlib.Path('android/gradle/wrapper/gradle-wrapper.properties')
     strings_path = pathlib.Path('android/app/src/main/res/values/strings.xml')
     manifest_path = pathlib.Path('android/app/src/main/AndroidManifest.xml')
 
-    for required in (gradle_path, strings_path, manifest_path):
+    for required in (gradle_path, wrapper_path, strings_path, manifest_path):
         if not required.is_file():
             print(f'[ERROR] Missing generated Android file: {required}')
             return 1
+
+    wrapper_text = wrapper_path.read_text(encoding='utf-8')
+    if 'gradle-9.6.1-bin.zip' not in wrapper_text:
+        print(f'[ERROR] Expected Gradle 9.6.1 wrapper distributionUrl in {wrapper_path}')
+        return 1
+    if 'distributionSha256Sum=9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14' not in wrapper_text:
+        print(f'[ERROR] Expected Gradle 9.6.1 distributionSha256Sum in {wrapper_path}')
+        return 1
 
     gradle_text = gradle_path.read_text(encoding='utf-8')
     ns_match = re.search(r"namespace\s+['\"]([^'\"]+)['\"]", gradle_text)

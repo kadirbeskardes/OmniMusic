@@ -1,5 +1,7 @@
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
+import { withGradleWrapperVersion } from './plugins/withGradleWrapperVersion';
+
 type AppVariant = 'test' | 'production';
 
 const BASE_APP_VERSION = '0.1.0';
@@ -33,7 +35,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const variant = resolveVariant();
   const isProduction = variant === 'production';
 
-  return {
+  return withGradleWrapperVersion({
     ...config,
     name: isProduction ? 'OmniMusic' : 'OmniMusic Test',
     slug: 'omnimusic',
@@ -98,5 +100,5 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       appVariant: variant,
     },
-  };
+  });
 };

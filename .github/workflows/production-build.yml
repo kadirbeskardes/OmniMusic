@@ -174,8 +174,8 @@ jobs:
 
           VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK")"
           echo "$VERIFY_OUT"
-          CERT_SHA256="$(echo "$VERIFY_OUT" | grep -i "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk '{print tolower($NF)}')"
-          if [ -z "$CERT_SHA256" ]; then
+          CERT_SHA256="$(awk 'tolower($0) ~ /certificate sha-256 digest:/ { print tolower($NF); exit }' <<< "$VERIFY_OUT")"
+          if [ "${#CERT_SHA256}" -ne 64 ]; then
             echo "::error::Failed to extract signing certificate SHA-256 fingerprint"
             exit 1
           fi
@@ -190,8 +190,8 @@ jobs:
 
           BADGING="$("$AAPT2" dump badging "$SIGNED_APK")"
           echo "$BADGING" | head -n 20
-          echo "$BADGING" | grep -q "package: name='com.omnimusic.app' versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'"
-          echo "$BADGING" | grep -q "application-label:'OmniMusic'"
+          grep -q "package: name='com.omnimusic.app' versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'" <<< "$BADGING"
+          grep -q "application-label:'OmniMusic'" <<< "$BADGING"
 
           python3 .github/scripts/verify_isolation.py prod-apk "$SIGNED_APK"
 
