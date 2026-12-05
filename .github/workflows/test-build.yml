@@ -242,19 +242,21 @@ jobs:
           fi
 
           # Keep the newest 3 test APK assets so recent builds remain downloadable during CDN cache transitions.
-          OLD_ASSETS="$(gh release view "$TAG" --json assets | python3 - "$TEST_APK_FILE_NAME" <<'PY'
+          ASSETS_JSON="$(gh release view "$TAG" --json assets)"
+          OLD_ASSETS="$(
+            python3 -c '
           import json, sys
           keep_current = sys.argv[1]
           data = json.load(sys.stdin)
           apks = [
-              a for a in data.get('assets', [])
-              if a.get('name', '').startswith('OmniMusic-Test-') and a.get('name', '').endswith('.apk')
+              a for a in data.get("assets", [])
+              if a.get("name", "").startswith("OmniMusic-Test-") and a.get("name", "").endswith(".apk")
           ]
-          apks.sort(key=lambda a: a.get('createdAt', ''), reverse=True)
+          apks.sort(key=lambda a: a.get("createdAt", ""), reverse=True)
           for asset in apks[3:]:
-              if asset['name'] != keep_current:
-                  print(asset['name'])
-          PY
+              if asset["name"] != keep_current:
+                  print(asset["name"])
+          ' "$TEST_APK_FILE_NAME" <<< "$ASSETS_JSON"
           )"
           for old_asset in $OLD_ASSETS; do
             gh release delete-asset "$TAG" "$old_asset" -y
