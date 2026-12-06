@@ -1,20 +1,45 @@
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
+import { withGradleWrapperVersion } from './plugins/withGradleWrapperVersion';
+
 type AppVariant = 'test' | 'production';
+
+const BASE_APP_VERSION = '0.1.0';
+const BASE_ANDROID_VERSION_CODE = 1;
 
 function resolveVariant(): AppVariant {
   return process.env.APP_VARIANT === 'production' ? 'production' : 'test';
+}
+
+function resolveVersionName(isProduction: boolean): string {
+  if (isProduction) {
+    return BASE_APP_VERSION;
+  }
+  const raw = process.env.TEST_VERSION_NAME?.trim();
+  return raw && raw.length > 0 ? raw : BASE_APP_VERSION;
+}
+
+function resolveAndroidVersionCode(isProduction: boolean): number {
+  if (isProduction) {
+    return BASE_ANDROID_VERSION_CODE;
+  }
+  const raw = process.env.TEST_ANDROID_VERSION_CODE?.trim();
+  if (!raw) {
+    return BASE_ANDROID_VERSION_CODE;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : BASE_ANDROID_VERSION_CODE;
 }
 
 export default ({ config }: ConfigContext): ExpoConfig => {
   const variant = resolveVariant();
   const isProduction = variant === 'production';
 
-  return {
+  return withGradleWrapperVersion({
     ...config,
     name: isProduction ? 'OmniMusic' : 'OmniMusic Test',
     slug: 'omnimusic',
-    version: '0.1.0',
+    version: resolveVersionName(isProduction),
     orientation: 'portrait',
     icon: './assets/icon.png',
     userInterfaceStyle: 'dark',
@@ -22,7 +47,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     scheme: isProduction ? 'omnimusic' : 'omnimusic-test',
     android: {
       package: isProduction ? 'com.omnimusic.app' : 'com.omnimusic.app.dev',
-      versionCode: 1,
+      versionCode: resolveAndroidVersionCode(isProduction),
       adaptiveIcon: {
         backgroundColor: '#0B0D12',
         foregroundImage: './assets/android-icon-foreground.png',
@@ -75,5 +100,5 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       appVariant: variant,
     },
-  };
+  });
 };

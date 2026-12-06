@@ -16,13 +16,18 @@ jobs:
   build-test-apk:
     name: Build Test APK (OmniMusic Test)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    outputs:
+      pages_workflow_ready: ${{ steps.resolve_channel.outputs.pages_workflow_ready }}
     env:
       APP_VARIANT: test
-      EXPO_PUBLIC_TEST_UPDATE_MANIFEST_URL: ${{ vars.TEST_UPDATE_MANIFEST_URL }}
-      EXPO_PUBLIC_TEST_UPDATE_CERT_SHA256: ${{ vars.EXPECTED_TEST_CERT_SHA256 }}
     steps:
       - name: Checkout main commit
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -41,6 +46,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
 
       - name: Install dependencies
         run: npm ci
@@ -55,21 +62,113 @@ jobs:
           npm run format:check
           npm run test:ci
 
+      - name: Resolve test build version metadata
+        run: |
+          set -euo pipefail
+          BASE_VERSION="$(APP_VARIANT=test npx expo config --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          TEST_VERSION_CODE="$((GITHUB_RUN_NUMBER + 1))"
+          TEST_VERSION_NAME="${BASE_VERSION}-test.${GITHUB_RUN_NUMBER}"
+          MIN_SDK="$(APP_VARIANT=test npx expo config --json | python3 -c 'import json,sys; cfg=json.load(sys.stdin); print(next((p[1]["android"]["minSdkVersion"] for p in cfg.get("plugins",[]) if isinstance(p,list) and p[0]=="expo-build-properties"), 24))')"
+
+          {
+            echo "TEST_ANDROID_VERSION_CODE=$TEST_VERSION_CODE"
+            echo "TEST_VERSION_NAME=$TEST_VERSION_NAME"
+            echo "MIN_SDK=$MIN_SDK"
+          } >> "$GITHUB_ENV"
+
       - name: Prebuild Android project for test environment
         run: npm run prebuild:test
 
       - name: Verify test Android configuration
         run: python3 .github/scripts/verify_android_config.py --variant test
 
+      - name: Resolve test update channel certificate and manifest URL
+        id: resolve_channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPLICIT_MANIFEST_URL: ${{ vars.TEST_UPDATE_MANIFEST_URL }}
+          EXPECTED_CERT_SHA256: ${{ vars.EXPECTED_TEST_CERT_SHA256 }}
+          UPDATES_REPO: ${{ vars.UPDATES_REPO }}
+        run: |
+          set -euo pipefail
+          DEBUG_KEYSTORE="android/app/debug.keystore"
+          if [ ! -f "$DEBUG_KEYSTORE" ]; then
+            echo "::error::Expected Expo debug keystore at $DEBUG_KEYSTORE"
+            exit 1
+          fi
+
+          KEYSTORE_CERT_SHA256="$(
+            LC_ALL=C keytool -list -v \
+              -keystore "$DEBUG_KEYSTORE" \
+              -alias androiddebugkey \
+              -storepass android \
+            | awk '/SHA256:/ { gsub(":", "", $2); print tolower($2); exit }'
+          )"
+          if [ "${#KEYSTORE_CERT_SHA256}" -ne 64 ]; then
+            echo "::error::Failed to extract 64-char SHA-256 fingerprint from $DEBUG_KEYSTORE"
+            exit 1
+          fi
+
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            NORM_EXPECTED="$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [ "$KEYSTORE_CERT_SHA256" != "$NORM_EXPECTED" ]; then
+              echo "::error::Test debug keystore SHA-256 mismatch! Got $KEYSTORE_CERT_SHA256, expected $NORM_EXPECTED"
+              exit 1
+            fi
+          fi
+
+          PAGES_WORKFLOW_READY="false"
+          PAGES_MANIFEST_URL=""
+          if PAGES_INFO="$(gh api "repos/${GITHUB_REPOSITORY}/pages" 2>/dev/null)"; then
+            BUILD_TYPE="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_type", ""))' <<< "$PAGES_INFO" 2>/dev/null || true)"
+            PAGES_HTML_URL="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("html_url", ""))' <<< "$PAGES_INFO" 2>/dev/null || true)"
+            if [ "$BUILD_TYPE" = "workflow" ] && [ -n "$PAGES_HTML_URL" ]; then
+              PAGES_WORKFLOW_READY="true"
+              PAGES_MANIFEST_URL="${PAGES_HTML_URL%/}/updates/test/update-manifest.json"
+            fi
+          fi
+
+          if [ -n "$EXPLICIT_MANIFEST_URL" ]; then
+            MANIFEST_URL="$EXPLICIT_MANIFEST_URL"
+          elif [ -n "$UPDATES_REPO" ]; then
+            OWNER="${UPDATES_REPO%%/*}"
+            REPO="${UPDATES_REPO#*/}"
+            OWNER_LOWER="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+            if [ "$REPO" = "${OWNER_LOWER}.github.io" ] || [ "$REPO" = "${OWNER}.github.io" ]; then
+              MANIFEST_URL="https://${OWNER_LOWER}.github.io/updates/test/update-manifest.json"
+            else
+              MANIFEST_URL="https://${OWNER_LOWER}.github.io/${REPO}/updates/test/update-manifest.json"
+            fi
+          elif [ "$PAGES_WORKFLOW_READY" = "true" ]; then
+            MANIFEST_URL="$PAGES_MANIFEST_URL"
+          else
+            MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/test-latest/update-manifest.json"
+          fi
+
+          {
+            echo "EXPO_PUBLIC_TEST_UPDATE_CERT_SHA256=$KEYSTORE_CERT_SHA256"
+            echo "EXPO_PUBLIC_TEST_UPDATE_MANIFEST_URL=$MANIFEST_URL"
+            echo "TEST_CERT_SHA256=$KEYSTORE_CERT_SHA256"
+            echo "TEST_MANIFEST_URL=$MANIFEST_URL"
+          } >> "$GITHUB_ENV"
+
+          echo "pages_workflow_ready=$PAGES_WORKFLOW_READY" >> "$GITHUB_OUTPUT"
+          echo "Resolved test update manifest URL: $MANIFEST_URL" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$PAGES_WORKFLOW_READY" != "true" ]; then
+            echo "GitHub Pages (Source: GitHub Actions) is not active yet; test manifest will be served from test-latest pre-release unless TEST_UPDATE_MANIFEST_URL or UPDATES_REPO is configured." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build standalone test APK
         run: |
           cd android
           ./gradlew assembleRelease
 
-      - name: Verify test APK identity, test signature, and debug tools
+      - name: Verify test APK identity, signature, update channel, and debug tools
         env:
           SHORT_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           APK_SOURCE="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SOURCE" ]; then
             echo "::error::Expected test APK not found at $APK_SOURCE"
@@ -82,21 +181,195 @@ jobs:
 
           BADGING="$("$AAPT2" dump badging "$APK_SOURCE")"
           echo "$BADGING" | head -n 20
-          echo "$BADGING" | grep -q "package: name='com.omnimusic.app.dev'"
-          echo "$BADGING" | grep -q "application-label:'OmniMusic Test'"
+          grep -q "package: name='com.omnimusic.app.dev' versionCode='${TEST_ANDROID_VERSION_CODE}' versionName='${TEST_VERSION_NAME}'" <<< "$BADGING"
+          grep -q "application-label:'OmniMusic Test'" <<< "$BADGING"
 
-          "$APKSIGNER" verify --print-certs "$APK_SOURCE"
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE")"
+          echo "$VERIFY_OUT"
+          APK_CERT_SHA256="$(awk 'tolower($0) ~ /certificate sha-256 digest:/ { print tolower($NF); exit }' <<< "$VERIFY_OUT")"
+          if [ "${#APK_CERT_SHA256}" -ne 64 ] || [ "$APK_CERT_SHA256" != "$TEST_CERT_SHA256" ]; then
+            echo "::error::Test APK certificate mismatch! APK has '$APK_CERT_SHA256', expected '$TEST_CERT_SHA256'"
+            exit 1
+          fi
+
           python3 .github/scripts/verify_isolation.py test-apk "$APK_SOURCE"
 
-          mkdir -p artifacts
-          OUT_NAME="OmniMusic-Test-${SHORT_SHA:0:7}.apk"
-          cp "$APK_SOURCE" "artifacts/$OUT_NAME"
-          echo "TEST_APK_PATH=artifacts/$OUT_NAME" >> "$GITHUB_ENV"
+          python3 - "$APK_SOURCE" "$TEST_MANIFEST_URL" "$TEST_CERT_SHA256" <<'PY'
+          import sys, zipfile
+          apk_path, manifest_url, cert_sha = sys.argv[1:4]
+          with zipfile.ZipFile(apk_path) as zf:
+              bundle = zf.read('assets/index.android.bundle')
+          for needle in (manifest_url, cert_sha):
+              if needle.encode('utf-8') not in bundle and needle.encode('utf-16le') not in bundle:
+                  print(f'[ERROR] Missing embedded test update channel value in APK bundle: {needle}')
+                  sys.exit(1)
+          print('TEST_UPDATE_CHANNEL_EMBEDDED_OK')
+          PY
 
-      - name: Upload test APK as Actions artifact
+          mkdir -p artifacts
+          OUT_NAME="OmniMusic-Test-${TEST_VERSION_NAME}.apk"
+          cp "$APK_SOURCE" "artifacts/$OUT_NAME"
+          {
+            echo "TEST_APK_PATH=artifacts/$OUT_NAME"
+            echo "TEST_APK_FILE_NAME=$OUT_NAME"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish test APK to test-latest GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="test-latest"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TEST_APK_FILE_NAME}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --prerelease \
+              --latest=false \
+              --target "$GITHUB_SHA" \
+              --title "OmniMusic Test (Pre-release)" \
+              --notes "Latest main test build ${TEST_VERSION_NAME} (versionCode ${TEST_ANDROID_VERSION_CODE}, commit ${SHORT_SHA:0:7})."
+            gh release upload "$TAG" "$TEST_APK_PATH" --clobber
+          else
+            gh release create "$TAG" \
+              --prerelease \
+              --latest=false \
+              --target "$GITHUB_SHA" \
+              --title "OmniMusic Test (Pre-release)" \
+              --notes "Latest main test build ${TEST_VERSION_NAME} (versionCode ${TEST_ANDROID_VERSION_CODE}, commit ${SHORT_SHA:0:7})." \
+              "$TEST_APK_PATH"
+          fi
+
+          # Keep the newest 3 test APK assets so recent builds remain downloadable during CDN cache transitions.
+          ASSETS_JSON="$(gh release view "$TAG" --json assets)"
+          OLD_ASSETS="$(
+            python3 -c '
+          import json, sys
+          keep_current = sys.argv[1]
+          data = json.load(sys.stdin)
+          apks = [
+              a for a in data.get("assets", [])
+              if a.get("name", "").startswith("OmniMusic-Test-") and a.get("name", "").endswith(".apk")
+          ]
+          apks.sort(key=lambda a: a.get("createdAt", ""), reverse=True)
+          for asset in apks[3:]:
+              if asset["name"] != keep_current:
+                  print(asset["name"])
+          ' "$TEST_APK_FILE_NAME" <<< "$ASSETS_JSON"
+          )"
+          for old_asset in $OLD_ASSETS; do
+            gh release delete-asset "$TAG" "$old_asset" -y
+          done
+
+          curl -fsSLI "$APK_URL" >/dev/null
+          echo "TEST_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "TEST_APK_URL=$APK_URL" >> "$GITHUB_ENV"
+
+      - name: Generate and upload test update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          NOTES_JSON="$(python3 - "$TEST_VERSION_NAME" "$SHORT_SHA" "$COMMIT_SUBJECT" <<'PY'
+          import json, sys
+          version_name, sha, subject = sys.argv[1:4]
+          notes = [
+              f'Test derlemesi: {version_name} ({sha[:7]})',
+              subject[:200] if subject else 'main branch test güncellemesi.',
+          ]
+          print(json.dumps(notes, ensure_ascii=False))
+          PY
+          )"
+
+          python3 .github/scripts/generate_update_manifest.py \
+            --variant test \
+            --app-id "com.omnimusic.app.dev" \
+            --version-name "$TEST_VERSION_NAME" \
+            --version-code "$TEST_ANDROID_VERSION_CODE" \
+            --min-supported-version-code "1" \
+            --apk-url "$TEST_APK_URL" \
+            --apk-path "$TEST_APK_PATH" \
+            --cert-sha256 "$TEST_CERT_SHA256" \
+            --min-sdk "$MIN_SDK" \
+            --release-notes-json "$NOTES_JSON" \
+            --output "artifacts/updates/test/update-manifest.json"
+
+          gh release upload "$TEST_RELEASE_TAG" "artifacts/updates/test/update-manifest.json" --clobber
+
+      - name: Publish test manifest to updates repository (when configured)
+        env:
+          UPDATES_REPO: ${{ vars.UPDATES_REPO }}
+          UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATES_REPO" ] || [ -z "$UPDATES_REPO_TOKEN" ]; then
+            exit 0
+          fi
+
+          WORK_DIR="$RUNNER_TEMP/updates-repo-test"
+          rm -rf "$WORK_DIR"
+          git clone "https://x-access-token:${UPDATES_REPO_TOKEN}@github.com/${UPDATES_REPO}.git" "$WORK_DIR"
+          mkdir -p "$WORK_DIR/updates/test"
+          cp "artifacts/updates/test/update-manifest.json" "$WORK_DIR/updates/test/update-manifest.json"
+          cd "$WORK_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- updates/test/update-manifest.json || [ -n "$(git status --porcelain -- updates/test/update-manifest.json)" ]; then
+            git add updates/test/update-manifest.json
+            git commit -m "chore(updates): publish test manifest for ${TEST_VERSION_NAME}"
+            git push origin HEAD
+          fi
+          rm -rf "$WORK_DIR"
+
+      - name: Prepare GitHub Pages test manifest site
+        if: steps.resolve_channel.outputs.pages_workflow_ready == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/pages-site/updates/test
+          cp "artifacts/updates/test/update-manifest.json" "artifacts/pages-site/updates/test/update-manifest.json"
+          cat > artifacts/pages-site/index.html <<'HTML'
+          <!doctype html>
+          <html lang="tr">
+          <head><meta charset="utf-8"><title>OmniMusic Updates</title></head>
+          <body>
+            <h1>OmniMusic Test Update Channel</h1>
+            <p><a href="./updates/test/update-manifest.json">updates/test/update-manifest.json</a></p>
+          </body>
+          </html>
+          HTML
+
+      - name: Upload GitHub Pages artifact
+        if: steps.resolve_channel.outputs.pages_workflow_ready == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: artifacts/pages-site
+
+      - name: Upload test APK and manifest as Actions artifacts
         uses: actions/upload-artifact@v7
         with:
           name: omnimusic-test-apk-${{ github.run_number }}
-          path: ${{ env.TEST_APK_PATH }}
+          path: |
+            ${{ env.TEST_APK_PATH }}
+            artifacts/updates/test/update-manifest.json
           retention-days: 14
           if-no-files-found: error
+
+  publish-test-pages:
+    name: Deploy Test Manifest to GitHub Pages
+    needs: build-test-apk
+    if: needs.build-test-apk.outputs.pages_workflow_ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy test manifest to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

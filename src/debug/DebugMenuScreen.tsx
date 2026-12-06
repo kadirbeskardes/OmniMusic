@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
+import { appEnvironmentConfig } from '@env/app-config';
 import { ActionButton } from '@/components/ActionButton';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { runWithDatabase } from '@/database/client';
@@ -135,6 +136,32 @@ export function DebugMenuScreen() {
             />
           </View>
         ) : null}
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.updaterChannelTitle}</Text>
+      <View style={styles.card}>
+        <DebugRow
+          label={DEBUG_STRINGS.updaterChannelEnabledLabel}
+          value={
+            appEnvironmentConfig.updateChannel.enabled
+              ? DEBUG_STRINGS.updaterChannelEnabledValue
+              : DEBUG_STRINGS.updaterChannelDisabledValue
+          }
+        />
+        <DebugRow
+          label={DEBUG_STRINGS.updaterChannelManifestLabel}
+          value={
+            appEnvironmentConfig.updateChannel.manifestUrl ?? DEBUG_STRINGS.updaterChannelUnsetValue
+          }
+        />
+        <DebugRow
+          label={DEBUG_STRINGS.updaterChannelCertLabel}
+          value={
+            appEnvironmentConfig.updateChannel.pinnedCertSha256
+              ? `${appEnvironmentConfig.updateChannel.pinnedCertSha256.slice(0, 12)}...${appEnvironmentConfig.updateChannel.pinnedCertSha256.slice(-12)}`
+              : DEBUG_STRINGS.updaterChannelUnsetValue
+          }
+        />
       </View>
 
       <Text style={styles.sectionTitle}>{DEBUG_STRINGS.updaterSimulatorTitle}</Text>

@@ -38,7 +38,13 @@ module.exports = defineConfig([
     },
   },
   {
-    files: ['eslint.config.js', 'metro.config.js', 'jest.config.js', 'jest.setup.js'],
+    files: [
+      'eslint.config.js',
+      'metro.config.js',
+      'jest.config.js',
+      'jest.setup.js',
+      'plugins/**/*.js',
+    ],
     languageOptions: {
       globals: {
         ...globals.node,
