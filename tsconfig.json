@@ -12,5 +12,16 @@
       "@env/*": ["./src/environments/test/*"]
     }
   },
-  "exclude": ["node_modules", "android", "ios", "dist", "dist-prod-check", "agents"]
+  "exclude": [
+    "node_modules",
+    "android",
+    "ios",
+    "dist",
+    "dist-prod-check",
+    "dist-test-check",
+    "security-reports",
+    "artifacts",
+    "release-out",
+    "agents"
+  ]
 }
