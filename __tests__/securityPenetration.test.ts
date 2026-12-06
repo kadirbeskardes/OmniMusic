@@ -584,17 +584,30 @@ describe('OmniMusic deep security, penetration, and deterministic fuzzing suite'
         'A'.repeat(2048),
       ];
 
-      for (const payload of sqliPayloads) {
+      for (let idx = 0; idx < sqliPayloads.length; idx += 1) {
+        const payload = sqliPayloads[idx] ?? '';
         const results = await searchTracks(db, payload);
         if (payload === '100%_') {
           expect(results).toHaveLength(1);
         } else {
           expect(results).toHaveLength(0);
         }
-        await setSetting(db, `key_${payload.slice(0, 12)}`, payload);
-        const stored = await getSetting(db, `key_${payload.slice(0, 12)}`);
-        expect(stored).toBe(payload);
+        const settingKey = `sec_key_${idx}`;
+        await setSetting(db, settingKey, payload);
+        const stored = await getSetting(db, settingKey);
+        if (payload.includes('\u0000')) {
+          // Node 22 node:sqlite truncates C-strings at embedded NUL while Node 24+ preserves full bytes.
+          expect(stored === payload || stored === payload.split('\u0000')[0]).toBe(true);
+        } else {
+          expect(stored).toBe(payload);
+        }
       }
+
+      const favoritesCountRow = await db.getFirstAsync<{ readonly count: number }>(
+        'SELECT COUNT(*) AS count FROM favorites',
+        [],
+      );
+      expect(favoritesCountRow?.count).toBe(0);
 
       await updatePlaylistMetadata(db, playlist.id, "'; DROP TABLE tracks; --", null);
       const tracksAfterAttack = await getAllTracks(db);

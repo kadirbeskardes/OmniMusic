@@ -172,28 +172,6 @@ jobs:
       - name: Verify test Android configuration
         run: python3 .github/scripts/verify_android_config.py --variant test
 
-      - name: Run native Kotlin updater security JUnit suite, debug & release compile, Android Lint & manifest attack-surface audit
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/security
-          (cd android && ./gradlew \
-            :omnimusic-updater:compileDebugKotlin \
-            :omnimusic-updater:compileReleaseKotlin \
-            :omnimusic-updater:testDebugUnitTest \
-            :omnimusic-updater:lint \
-            :app:processReleaseMainManifest \
-            :app:processDebugMainManifest)
-          python3 .github/scripts/security_audit.py \
-            --report-json artifacts/security/merged-manifest-release.json \
-            merged-manifest \
-            android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml \
-            --variant test --build-type release
-          python3 .github/scripts/security_audit.py \
-            --report-json artifacts/security/merged-manifest-debug.json \
-            merged-manifest \
-            android/app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml \
-            --variant test --build-type debug
-
       - name: Resolve test update channel certificate and manifest URL
         id: resolve_channel
         env:
@@ -270,6 +248,28 @@ jobs:
           if [ "$PAGES_WORKFLOW_READY" != "true" ]; then
             echo "GitHub Pages (Source: GitHub Actions) is not active yet; test manifest will be served from test-latest pre-release unless TEST_UPDATE_MANIFEST_URL or UPDATES_REPO is configured." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Run native Kotlin updater security JUnit suite, debug & release compile, Android Lint & manifest attack-surface audit
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/security
+          (cd android && ./gradlew \
+            :omnimusic-updater:compileDebugKotlin \
+            :omnimusic-updater:compileReleaseKotlin \
+            :omnimusic-updater:testDebugUnitTest \
+            :omnimusic-updater:lint \
+            :app:processReleaseMainManifest \
+            :app:processDebugMainManifest)
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/merged-manifest-release.json \
+            merged-manifest \
+            android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml \
+            --variant test --build-type release
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/merged-manifest-debug.json \
+            merged-manifest \
+            android/app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml \
+            --variant test --build-type debug
 
       - name: Build standalone test APK
         run: |

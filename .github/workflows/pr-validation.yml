@@ -258,6 +258,8 @@ jobs:
 
       - name: Cross-check production Android prebuild and merged production manifest attack surface
         if: github.base_ref == 'main'
+        env:
+          APP_VARIANT: production
         run: |
           set -euo pipefail
           mkdir -p security-reports
