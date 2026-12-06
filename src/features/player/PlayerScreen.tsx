@@ -32,7 +32,10 @@ export function PlayerScreen() {
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
 
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
+  const libraryStatusMessage = useLibraryStore((state) => state.statusMessage);
+  const libraryErrorMessage = useLibraryStore((state) => state.errorMessage);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
+  const clearLibraryMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrack = usePlaybackStore((state) => state.currentTrack);
   const isCurrentFavorite = currentTrack ? favoriteTrackIds.includes(currentTrack.id) : false;
@@ -106,6 +109,26 @@ export function PlayerScreen() {
             message={errorMessage}
             actionLabel={STRINGS.accessibility.dismissError}
             onAction={clearError}
+          />
+        </View>
+      ) : null}
+
+      {libraryErrorMessage ? (
+        <View style={styles.bannerWrap}>
+          <FeedbackBanner
+            tone="error"
+            message={libraryErrorMessage}
+            onDismiss={clearLibraryMessages}
+          />
+        </View>
+      ) : null}
+
+      {libraryStatusMessage ? (
+        <View style={styles.bannerWrap}>
+          <FeedbackBanner
+            tone="info"
+            message={libraryStatusMessage}
+            onDismiss={clearLibraryMessages}
           />
         </View>
       ) : null}

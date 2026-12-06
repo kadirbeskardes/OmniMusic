@@ -6,6 +6,7 @@ import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-c
 
 import { UpdateModal } from '@/features/updater/UpdateModal';
 import { RootNavigator } from '@/navigation/RootNavigator';
+import { useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
@@ -14,6 +15,7 @@ import { omniMusicNavigationTheme } from '@/theme';
 export function App() {
   useEffect(() => {
     void useLibraryStore.getState().initializeLibrary();
+    void useAppShellStore.getState().loadLibrarySettings();
     void usePlaybackStore.getState().loadPlaybackSettings();
     void useUpdaterStore
       .getState()

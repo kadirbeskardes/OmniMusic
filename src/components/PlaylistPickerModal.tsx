@@ -14,7 +14,12 @@ interface PlaylistPickerModalProps {
   readonly onClose: () => void;
 }
 
-export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerModalProps) {
+interface PlaylistPickerModalContentProps {
+  readonly track: Track;
+  readonly onClose: () => void;
+}
+
+function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalContentProps) {
   const playlists = useLibraryStore((state) => state.playlists);
   const createPlaylist = useLibraryStore((state) => state.createPlaylist);
   const addTrackToPlaylist = useLibraryStore((state) => state.addTrackToPlaylist);
@@ -22,10 +27,6 @@ export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerM
   const [newName, setNewName] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  if (!track) {
-    return null;
-  }
 
   const handleClose = () => {
     setNewName('');
@@ -38,8 +39,14 @@ export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerM
       return;
     }
     setIsSubmitting(true);
+    setNameError(null);
     try {
       await addTrackToPlaylist(playlistId, track.id);
+      const storeError = useLibraryStore.getState().errorMessage;
+      if (storeError) {
+        setNameError(storeError);
+        return;
+      }
       handleClose();
     } finally {
       setIsSubmitting(false);
@@ -60,10 +67,17 @@ export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerM
     setNameError(null);
     try {
       const created = await createPlaylist(trimmed);
-      if (created) {
-        await addTrackToPlaylist(created.id, track.id);
-        handleClose();
+      if (!created) {
+        setNameError(useLibraryStore.getState().errorMessage ?? STRINGS.errors.libraryActionFailed);
+        return;
       }
+      await addTrackToPlaylist(created.id, track.id);
+      const storeError = useLibraryStore.getState().errorMessage;
+      if (storeError) {
+        setNameError(storeError);
+        return;
+      }
+      handleClose();
     } finally {
       setIsSubmitting(false);
     }
@@ -72,7 +86,7 @@ export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerM
   const artistName = track.artist ?? STRINGS.common.unknownArtist;
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleClose}>
+    <Modal visible transparent animationType="fade" onRequestClose={handleClose}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <View style={styles.header}>
@@ -149,6 +163,13 @@ export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerM
       </View>
     </Modal>
   );
+}
+
+export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerModalProps) {
+  if (!visible || !track) {
+    return null;
+  }
+  return <PlaylistPickerModalContent track={track} onClose={onClose} />;
 }
 
 const styles = StyleSheet.create({

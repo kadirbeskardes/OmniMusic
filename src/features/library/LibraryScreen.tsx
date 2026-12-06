@@ -136,6 +136,7 @@ export function LibraryScreen() {
   const scanDeviceLibrary = useLibraryStore((state) => state.scanDeviceLibrary);
   const importLocalFiles = useLibraryStore((state) => state.importLocalFiles);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
+  const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
@@ -220,10 +221,13 @@ export function LibraryScreen() {
           message={errorMessage}
           actionLabel={STRINGS.common.retry}
           onAction={() => void initializeLibrary()}
+          onDismiss={clearMessages}
         />
       ) : null}
 
-      {statusMessage ? <FeedbackBanner tone="info" message={statusMessage} /> : null}
+      {statusMessage ? (
+        <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
 
       {permissionState !== 'granted' ? (
         <View style={styles.permissionCard}>

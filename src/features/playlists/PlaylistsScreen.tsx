@@ -11,6 +11,7 @@ import { formatDurationMs } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
+import type { PlaylistSummary } from '@/types/music';
 
 export function PlaylistsScreen() {
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -22,6 +23,7 @@ export function PlaylistsScreen() {
   const [renameName, setRenameName] = useState('');
   const [renameDescription, setRenameDescription] = useState('');
   const [showAddTracksModal, setShowAddTracksModal] = useState(false);
+  const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistSummary | null>(null);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const playlists = useLibraryStore((state) => state.playlists);
@@ -37,6 +39,7 @@ export function PlaylistsScreen() {
   const addTrackToPlaylist = useLibraryStore((state) => state.addTrackToPlaylist);
   const removeTrackFromPlaylist = useLibraryStore((state) => state.removeTrackFromPlaylist);
   const movePlaylistTrack = useLibraryStore((state) => state.movePlaylistTrack);
+  const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
@@ -97,10 +100,24 @@ export function PlaylistsScreen() {
     closePlaylist();
   };
 
+  const handleConfirmDelete = async () => {
+    if (!pendingDeletePlaylist) {
+      return;
+    }
+    const targetId = pendingDeletePlaylist.id;
+    setPendingDeletePlaylist(null);
+    setIsRenaming(false);
+    await deletePlaylist(targetId);
+  };
+
   return (
     <ScreenContainer title={STRINGS.playlists.title} subtitle={STRINGS.playlists.subtitle}>
-      {errorMessage ? <FeedbackBanner tone="error" message={errorMessage} /> : null}
-      {statusMessage ? <FeedbackBanner tone="info" message={statusMessage} /> : null}
+      {errorMessage ? (
+        <FeedbackBanner tone="error" message={errorMessage} onDismiss={clearMessages} />
+      ) : null}
+      {statusMessage ? (
+        <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
 
       {activePlaylist ? (
         <View>
@@ -212,10 +229,7 @@ export function PlaylistsScreen() {
                   label={STRINGS.playlists.deleteButton}
                   icon="trash-outline"
                   variant="secondary"
-                  onPress={() => {
-                    setIsRenaming(false);
-                    void deletePlaylist(activePlaylist.id);
-                  }}
+                  onPress={() => setPendingDeletePlaylist(activePlaylist)}
                   accessibilityLabel={STRINGS.accessibility.deletePlaylistButton(
                     activePlaylist.name,
                   )}
@@ -339,8 +353,13 @@ export function PlaylistsScreen() {
                       return (
                         <Pressable
                           key={track.id}
-                          onPress={() => void addTrackToPlaylist(activePlaylist.id, track.id)}
+                          onPress={() =>
+                            void (alreadyAdded
+                              ? removeTrackFromPlaylist(activePlaylist.id, track.id)
+                              : addTrackToPlaylist(activePlaylist.id, track.id))
+                          }
                           accessibilityRole="button"
+                          accessibilityState={{ selected: alreadyAdded }}
                           accessibilityLabel={STRINGS.accessibility.trackRow(
                             track.title,
                             artistName,
@@ -466,7 +485,7 @@ export function PlaylistsScreen() {
                     </View>
                   </Pressable>
                   <Pressable
-                    onPress={() => void deletePlaylist(playlist.id)}
+                    onPress={() => setPendingDeletePlaylist(playlist)}
                     accessibilityRole="button"
                     accessibilityLabel={STRINGS.accessibility.deletePlaylistButton(playlist.name)}
                     style={styles.iconAction}
@@ -479,6 +498,42 @@ export function PlaylistsScreen() {
           )}
         </View>
       )}
+
+      <Modal
+        visible={pendingDeletePlaylist !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPendingDeletePlaylist(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{STRINGS.playlists.deleteConfirmTitle}</Text>
+            <Text style={styles.modalEmptyText}>
+              {pendingDeletePlaylist
+                ? STRINGS.playlists.deleteConfirmDescription(pendingDeletePlaylist.name)
+                : ''}
+            </Text>
+            <View style={styles.actionsRow}>
+              <View style={styles.actionCell}>
+                <ActionButton
+                  label={STRINGS.playlists.cancelButton}
+                  variant="secondary"
+                  onPress={() => setPendingDeletePlaylist(null)}
+                  accessibilityLabel={STRINGS.accessibility.cancelDeletePlaylistButton}
+                />
+              </View>
+              <View style={styles.actionCell}>
+                <ActionButton
+                  label={STRINGS.playlists.confirmDeleteButton}
+                  icon="trash-outline"
+                  onPress={() => void handleConfirmDelete()}
+                  accessibilityLabel={STRINGS.accessibility.confirmDeletePlaylistButton}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }

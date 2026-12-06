@@ -90,6 +90,8 @@ interface LibraryState {
   readonly clearMessages: () => void;
 }
 
+let playlistOpenRequestId = 0;
+
 function formatDatabaseErrorMessage(error: unknown): string {
   if (error instanceof DatabaseMigrationError && error.code === 'UNSUPPORTED_SCHEMA_VERSION') {
     return STRINGS.errors.databaseUnsupportedVersion;
@@ -120,6 +122,8 @@ async function loadLibrarySnapshot(activePlaylistId: string | null) {
       getAllPlaylists(db),
       activePlaylistId ? getPlaylistTracks(db, activePlaylistId) : Promise.resolve([]),
     ]);
+    const hasActivePlaylist =
+      activePlaylistId !== null && playlists.some((item) => item.id === activePlaylistId);
     return {
       tracks,
       artists,
@@ -129,7 +133,8 @@ async function loadLibrarySnapshot(activePlaylistId: string | null) {
       favoriteTrackIds,
       favoriteTracks,
       playlists,
-      activePlaylistTracks,
+      activePlaylistId: hasActivePlaylist ? activePlaylistId : null,
+      activePlaylistTracks: hasActivePlaylist ? activePlaylistTracks : [],
     };
   });
 }
@@ -313,6 +318,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
       set({
         ...snapshot,
+        statusMessage: null,
         errorMessage: null,
       });
       return isFavorite;
@@ -357,15 +363,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   renamePlaylist: async (playlistId, name, description = null) => {
-    if (!name.trim()) {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
       set({ errorMessage: STRINGS.playlists.emptyNameError });
       return;
     }
     try {
-      await runWithDatabase((db) => updatePlaylistMetadata(db, playlistId, name, description));
+      await runWithDatabase((db) =>
+        updatePlaylistMetadata(db, playlistId, trimmedName, description),
+      );
       const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
       set({
         ...snapshot,
+        statusMessage: STRINGS.playlists.playlistRenamed(trimmedName),
         errorMessage: null,
       });
     } catch {
@@ -375,6 +385,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   deletePlaylist: async (playlistId) => {
     try {
+      if (get().activePlaylistId === playlistId) {
+        playlistOpenRequestId += 1;
+      }
       await runWithDatabase((db) => deletePlaylistRow(db, playlistId));
       const nextActiveId = get().activePlaylistId === playlistId ? null : get().activePlaylistId;
       const snapshot = await loadLibrarySnapshot(nextActiveId);
@@ -390,19 +403,29 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   openPlaylist: async (playlistId) => {
+    const requestId = ++playlistOpenRequestId;
     try {
       const tracks = await runWithDatabase((db) => getPlaylistTracks(db, playlistId));
+      if (requestId !== playlistOpenRequestId) {
+        return;
+      }
       set({
         activePlaylistId: playlistId,
         activePlaylistTracks: tracks,
         errorMessage: null,
       });
     } catch {
+      if (requestId !== playlistOpenRequestId) {
+        return;
+      }
       set({ errorMessage: STRINGS.errors.libraryActionFailed });
     }
   },
 
-  closePlaylist: () => set({ activePlaylistId: null, activePlaylistTracks: [] }),
+  closePlaylist: () => {
+    playlistOpenRequestId += 1;
+    set({ activePlaylistId: null, activePlaylistTracks: [] });
+  },
 
   addTrackToPlaylist: async (playlistId, trackId) => {
     try {
@@ -431,6 +454,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
       set({
         ...snapshot,
+        statusMessage: null,
         errorMessage: null,
       });
     } catch {
@@ -444,6 +468,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
       set({
         ...snapshot,
+        statusMessage: null,
         errorMessage: null,
       });
     } catch {

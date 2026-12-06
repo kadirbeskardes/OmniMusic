@@ -204,17 +204,21 @@ export async function getAllTracks(db: SqlExecutor): Promise<Track[]> {
   return rows.map(mapTrackRow);
 }
 
+function escapeSqlLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
 export async function searchTracks(db: SqlExecutor, rawQuery: string): Promise<Track[]> {
   const trimmed = rawQuery.trim();
   if (!trimmed) {
     return getAllTracks(db);
   }
-  const likePattern = `%${trimmed}%`;
+  const likePattern = `%${escapeSqlLikePattern(trimmed)}%`;
   const rows = await db.getAllAsync<TrackRow>(
     `SELECT * FROM tracks
-     WHERE title LIKE ? COLLATE NOCASE
-        OR COALESCE(artist, '') LIKE ? COLLATE NOCASE
-        OR COALESCE(album, '') LIKE ? COLLATE NOCASE
+     WHERE title LIKE ? ESCAPE '\\' COLLATE NOCASE
+        OR COALESCE(artist, '') LIKE ? ESCAPE '\\' COLLATE NOCASE
+        OR COALESCE(album, '') LIKE ? ESCAPE '\\' COLLATE NOCASE
      ORDER BY title COLLATE NOCASE ASC`,
     [likePattern, likePattern, likePattern],
   );

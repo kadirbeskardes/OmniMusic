@@ -11,6 +11,7 @@ import {
   removeTrackFromPlaylist as removeTrackFromPlaylistRow,
   updatePlaylistMetadata,
 } from '@/database/playlistRepository';
+import { getSetting, setSetting } from '@/database/settingsRepository';
 import {
   clearPlayHistory as clearPlayHistoryRows,
   getAlbumsSummary,
@@ -29,11 +30,17 @@ import {
   requestAudioMediaPermission,
   scanLocalMediaStoreAudio,
 } from '@/services/mediaLibraryService';
+import { LIBRARY_SORT_ORDER_KEY, useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import type { PlaylistSummary, Track } from '@/types/music';
 
 jest.mock('@/database/client', () => ({
   runWithDatabase: jest.fn(async (task: (db: unknown) => Promise<unknown>) => task({})),
+}));
+
+jest.mock('@/database/settingsRepository', () => ({
+  getSetting: jest.fn(async () => null),
+  setSetting: jest.fn(async () => {}),
 }));
 
 jest.mock('@/database/trackRepository', () => ({
@@ -271,6 +278,9 @@ describe('useLibraryStore', () => {
 
     await useLibraryStore.getState().renamePlaylist(mockPlaylist.id, 'Gece Listesi', null);
     expect(updatePlaylistMetadata).toHaveBeenCalledWith({}, mockPlaylist.id, 'Gece Listesi', null);
+    expect(useLibraryStore.getState().statusMessage).toBe(
+      STRINGS.playlists.playlistRenamed('Gece Listesi'),
+    );
 
     await useLibraryStore.getState().movePlaylistTrack(mockPlaylist.id, 1, 0);
     expect(moveTrackInPlaylistRow).toHaveBeenCalledWith({}, mockPlaylist.id, 1, 0);
@@ -284,5 +294,55 @@ describe('useLibraryStore', () => {
     expect(deletePlaylistRow).toHaveBeenCalledWith({}, mockPlaylist.id);
     expect(useLibraryStore.getState().activePlaylistId).toBeNull();
     expect(useLibraryStore.getState().statusMessage).toBe(STRINGS.playlists.playlistDeleted);
+
+    useLibraryStore.getState().clearMessages();
+    expect(useLibraryStore.getState().statusMessage).toBeNull();
+    expect(useLibraryStore.getState().errorMessage).toBeNull();
+  });
+
+  it('ignores stale openPlaylist results when closed before resolution', async () => {
+    let resolvePendingTracks!: (tracks: Track[]) => void;
+    (getPlaylistTracks as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<Track[]>((resolve) => {
+          resolvePendingTracks = resolve;
+        }),
+    );
+
+    const openPromise = useLibraryStore.getState().openPlaylist('pl_stale');
+    useLibraryStore.getState().closePlaylist();
+    resolvePendingTracks([SAMPLE_TRACK]);
+    await openPromise;
+
+    expect(useLibraryStore.getState().activePlaylistId).toBeNull();
+    expect(useLibraryStore.getState().activePlaylistTracks).toEqual([]);
+  });
+
+  it('loads and persists library sort order via useAppShellStore without overwriting newer user changes', async () => {
+    useAppShellStore.setState({
+      libraryFilter: 'tracks',
+      librarySortOrder: 'title_asc',
+      selectedArtist: null,
+      selectedAlbum: null,
+    });
+
+    (getSetting as jest.Mock).mockResolvedValueOnce('recent_added');
+    await useAppShellStore.getState().loadLibrarySettings();
+    expect(useAppShellStore.getState().librarySortOrder).toBe('recent_added');
+
+    let resolveSlowRead!: (value: string | null) => void;
+    (getSetting as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSlowRead = resolve;
+        }),
+    );
+    const loadPromise = useAppShellStore.getState().loadLibrarySettings();
+    useAppShellStore.getState().setLibrarySortOrder('duration_desc');
+    resolveSlowRead('artist_asc');
+    await loadPromise;
+
+    expect(useAppShellStore.getState().librarySortOrder).toBe('duration_desc');
+    expect(setSetting).toHaveBeenCalledWith({}, LIBRARY_SORT_ORDER_KEY, 'duration_desc');
   });
 });

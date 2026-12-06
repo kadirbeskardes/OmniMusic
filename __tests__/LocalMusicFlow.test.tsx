@@ -85,6 +85,7 @@ const flowHistory: {
   played_at: string;
   position_ms: number | null;
 }[] = [];
+const mockFlowSettings = new Map<string, string>();
 
 jest.mock('expo-sqlite', () => ({
   openDatabaseAsync: jest.fn(async () => ({
@@ -148,12 +149,18 @@ jest.mock('expo-sqlite', () => ({
         });
       } else if (sql.startsWith('DELETE FROM play_history')) {
         flowHistory.length = 0;
+      } else if (sql.startsWith('INSERT INTO app_settings')) {
+        mockFlowSettings.set(String(params[0]), String(params[1]));
       }
       return { lastInsertRowId: 1, changes: 1 };
     }),
     getFirstAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
       if (sql === 'PRAGMA user_version') {
         return { user_version: 2 };
+      }
+      if (sql.includes('SELECT value FROM app_settings WHERE key = ?')) {
+        const value = mockFlowSettings.get(String(params[0]));
+        return value !== undefined ? { value } : null;
       }
       if (sql.includes('SELECT track_id FROM favorites WHERE track_id = ?')) {
         const found = flowFavorites.find((f) => f.track_id === params[0]);
@@ -306,6 +313,7 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
     flowPlaylists.length = 0;
     flowPlaylistTracks.length = 0;
     flowHistory.length = 0;
+    mockFlowSettings.clear();
 
     useAppShellStore.setState({
       libraryFilter: 'tracks',
@@ -368,8 +376,12 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.searchAddTab));
     const searchInput = screen.getByLabelText(STRINGS.accessibility.searchInput);
     await fireEvent.changeText(searchInput, 'baris');
+    expect(screen.getByText(STRINGS.searchAdd.searchResultsCount(1))).toBeTruthy();
     expect(screen.getByText('Midnight Echo')).toBeTruthy();
     expect(screen.queryByText('Solar Wind')).toBeNull();
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearSearchButton));
+    expect(screen.queryByText(STRINGS.searchAdd.searchResultsCount(1))).toBeNull();
 
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.libraryTab));
     const artistsFilterLabel = STRINGS.accessibility.libraryFilterTab(
@@ -473,17 +485,25 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
     expect(screen.getByText('Midnight Echo')).toBeTruthy();
     expect(screen.queryByText('Solar Wind')).toBeNull();
 
-    // Play favorite track so play history is populated
+    // Play favorite track twice so play_history contains multiple entries for the same track
     await fireEvent.press(
       screen.getByLabelText(STRINGS.accessibility.trackRow('Midnight Echo', 'Baris Manco')),
     );
     await screen.findByLabelText(STRINGS.accessibility.playPauseButton(true));
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.trackRow('Midnight Echo', 'Baris Manco')),
+    );
 
-    // Verify Home tab shows favorites & history and can clear play history
+    // Verify Home tab deduplicates repeated history entries, shows favorites, and clears history
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.homeTab));
     expect(await screen.findByLabelText(STRINGS.accessibility.clearHistoryButton)).toBeTruthy();
+    expect(
+      screen.getAllByLabelText(STRINGS.accessibility.trackRow('Midnight Echo', 'Baris Manco')),
+    ).toHaveLength(2);
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearHistoryButton));
     expect(await screen.findByText(STRINGS.home.historyClearedMessage)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.dismissBanner));
+    expect(screen.queryByText(STRINGS.home.historyClearedMessage)).toBeNull();
 
     // Switch to Playlists tab and create, populate, reorder, rename, play all, and delete a playlist
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playlistsTab));
@@ -516,6 +536,14 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
       screen.getByLabelText(STRINGS.accessibility.movePlaylistTrackUp('Solar Wind')),
     );
 
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.renamePlaylistButton));
+    await fireEvent.changeText(
+      screen.getByLabelText(STRINGS.playlists.namePlaceholder),
+      'Güncel Liste',
+    );
+    await fireEvent.press(screen.getByText(STRINGS.playlists.saveButton));
+    expect(await screen.findByText(STRINGS.playlists.playlistRenamed('Güncel Liste'))).toBeTruthy();
+
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playAllPlaylistButton));
     expect(mockPlaylist.play).toHaveBeenCalled();
 
@@ -526,8 +554,19 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
       screen.queryByLabelText(STRINGS.accessibility.removeTrackFromPlaylistButton('Midnight Echo')),
     ).toBeNull();
 
+    // Cancel playlist delete confirmation first, then confirm deletion
     await fireEvent.press(
-      screen.getByLabelText(STRINGS.accessibility.deletePlaylistButton('Test Listesi')),
+      screen.getByLabelText(STRINGS.accessibility.deletePlaylistButton('Güncel Liste')),
+    );
+    expect(await screen.findByText(STRINGS.playlists.deleteConfirmTitle)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.cancelDeletePlaylistButton));
+    expect(screen.queryByText(STRINGS.playlists.deleteConfirmTitle)).toBeNull();
+
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.deletePlaylistButton('Güncel Liste')),
+    );
+    await fireEvent.press(
+      await screen.findByLabelText(STRINGS.accessibility.confirmDeletePlaylistButton),
     );
     expect(await screen.findByText(STRINGS.playlists.playlistDeleted)).toBeTruthy();
   });

@@ -134,7 +134,7 @@ class InMemoryTrackDb implements SqlExecutor {
 
   async getFirstAsync<T>(source: string, params: SqlBindValue[]): Promise<T | null> {
     if (source === 'PRAGMA user_version') {
-      return { user_version: 1 } as T;
+      return { user_version: 2 } as T;
     }
     if (source.includes('SELECT track_id FROM favorites WHERE track_id = ?')) {
       const found = this.favorites.find((item) => item.track_id === params[0]);
@@ -168,14 +168,17 @@ class InMemoryTrackDb implements SqlExecutor {
 
   async getAllAsync<T>(source: string, params: SqlBindValue[]): Promise<T[]> {
     if (source.includes('WHERE title LIKE')) {
-      const term = String(params[0] ?? '')
-        .replace(/%/g, '')
+      const rawPattern = String(params[0] ?? '');
+      const unescaped = rawPattern
+        .replace(/^%/, '')
+        .replace(/%$/, '')
+        .replace(/\\([\\%_])/g, '$1')
         .toLowerCase();
       return this.tracks.filter(
         (t) =>
-          t.title.toLowerCase().includes(term) ||
-          (t.artist ?? '').toLowerCase().includes(term) ||
-          (t.album ?? '').toLowerCase().includes(term),
+          t.title.toLowerCase().includes(unescaped) ||
+          (t.artist ?? '').toLowerCase().includes(unescaped) ||
+          (t.album ?? '').toLowerCase().includes(unescaped),
       ) as T[];
     }
     if (source.startsWith('SELECT * FROM tracks ORDER BY')) {
@@ -342,20 +345,20 @@ describe('trackRepository', () => {
     expect(recent[0]?.id).toBe(originalId);
 
     const inspection = await getDatabaseInspection(db, 'omnimusic-test.db');
-    expect(inspection.schemaVersion).toBe(1);
+    expect(inspection.schemaVersion).toBe(2);
     expect(inspection.tableCounts.find((c) => c.table === 'tracks')?.count).toBe(2);
     expect(inspection.tableCounts.find((c) => c.table === 'play_history')?.count).toBe(1);
   });
 
   it('toggles favorites, reads and clears play history, and sorts tracks across modes', async () => {
     const db = new InMemoryTrackDb();
-    const saved = await upsertTracks(
+    const firstBatch = await upsertTracks(
       db,
       [
         {
           providerId: 'local_file',
           providerContentId: 'zeta.mp3',
-          title: 'Zeta',
+          title: 'Şarkı Zeta',
           artist: null,
           album: null,
           durationMs: 300_000,
@@ -363,10 +366,16 @@ describe('trackRepository', () => {
           localUri: 'file:///zeta.mp3',
           playbackMode: 'local_file',
         },
+      ],
+      '2026-11-29T09:00:00Z',
+    );
+    const secondBatch = await upsertTracks(
+      db,
+      [
         {
           providerId: 'local_file',
           providerContentId: 'alpha.mp3',
-          title: 'Alpha',
+          title: 'Çiçek 100%',
           artist: 'Beta Artist',
           album: 'Album B',
           durationMs: 90_000,
@@ -375,10 +384,10 @@ describe('trackRepository', () => {
           playbackMode: 'local_file',
         },
       ],
-      '2026-11-29T09:00:00Z',
+      '2026-11-29T10:00:00Z',
     );
-    const zeta = saved[0]!;
-    const alpha = saved[1]!;
+    const zeta = firstBatch[0]!;
+    const alpha = secondBatch[0]!;
 
     expect(await toggleFavoriteTrack(db, alpha.id, '2026-11-29T09:05:00Z')).toBe(true);
     expect(await toggleFavoriteTrack(db, zeta.id, '2026-11-29T09:06:00Z')).toBe(true);
@@ -398,11 +407,23 @@ describe('trackRepository', () => {
     await clearPlayHistory(db);
     expect(await getPlayHistoryItems(db, 10)).toEqual([]);
 
-    expect(sortTracks([zeta, alpha], 'title_asc').map((t) => t.title)).toEqual(['Alpha', 'Zeta']);
-    expect(sortTracks([zeta, alpha], 'artist_asc').map((t) => t.title)).toEqual(['Alpha', 'Zeta']);
+    expect(await searchTracks(db, '100%')).toEqual([alpha]);
+
+    expect(sortTracks([zeta, alpha], 'title_asc').map((t) => t.title)).toEqual([
+      'Çiçek 100%',
+      'Şarkı Zeta',
+    ]);
+    expect(sortTracks([zeta, alpha], 'artist_asc').map((t) => t.title)).toEqual([
+      'Çiçek 100%',
+      'Şarkı Zeta',
+    ]);
+    expect(sortTracks([zeta, alpha], 'recent_added').map((t) => t.title)).toEqual([
+      'Çiçek 100%',
+      'Şarkı Zeta',
+    ]);
     expect(sortTracks([alpha, zeta], 'duration_desc').map((t) => t.title)).toEqual([
-      'Zeta',
-      'Alpha',
+      'Şarkı Zeta',
+      'Çiçek 100%',
     ]);
   });
 });

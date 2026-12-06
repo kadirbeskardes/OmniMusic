@@ -29,6 +29,7 @@ export function HomeScreen() {
   const scanDeviceLibrary = useLibraryStore((state) => state.scanDeviceLibrary);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const clearHistory = useLibraryStore((state) => state.clearHistory);
+  const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
@@ -36,15 +37,31 @@ export function HomeScreen() {
   const addToQueue = usePlaybackStore((state) => state.addToQueue);
 
   const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
-  const historyTracks = useMemo(
-    () => (playHistory.length > 0 ? playHistory.map((item) => item.track) : recentTracks),
-    [playHistory, recentTracks],
-  );
+  const historyTracks = useMemo(() => {
+    const sourceTracks =
+      playHistory.length > 0 ? playHistory.map((item) => item.track) : recentTracks;
+    const seenIds = new Set<string>();
+    const unique: Track[] = [];
+    for (const track of sourceTracks) {
+      if (!seenIds.has(track.id)) {
+        seenIds.add(track.id);
+        unique.push(track);
+      }
+      if (unique.length >= 20) {
+        break;
+      }
+    }
+    return unique;
+  }, [playHistory, recentTracks]);
 
   return (
     <ScreenContainer title={STRINGS.home.title} subtitle={STRINGS.home.subtitle}>
-      {errorMessage ? <FeedbackBanner tone="error" message={errorMessage} /> : null}
-      {statusMessage ? <FeedbackBanner tone="info" message={statusMessage} /> : null}
+      {errorMessage ? (
+        <FeedbackBanner tone="error" message={errorMessage} onDismiss={clearMessages} />
+      ) : null}
+      {statusMessage ? (
+        <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
 
       <View style={styles.summaryCard}>
         <Text style={styles.summaryTitle}>{STRINGS.home.librarySummaryTitle}</Text>

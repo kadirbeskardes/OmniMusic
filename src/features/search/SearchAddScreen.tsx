@@ -1,5 +1,6 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
@@ -32,6 +33,7 @@ export function SearchAddScreen() {
   const importLocalFiles = useLibraryStore((state) => state.importLocalFiles);
   const scanDeviceLibrary = useLibraryStore((state) => state.scanDeviceLibrary);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
+  const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
@@ -56,19 +58,35 @@ export function SearchAddScreen() {
 
   return (
     <ScreenContainer title={STRINGS.searchAdd.title} subtitle={STRINGS.searchAdd.subtitle}>
-      <TextInput
-        value={query}
-        onChangeText={setQuery}
-        placeholder={STRINGS.searchAdd.searchPlaceholder}
-        placeholderTextColor={COLORS.textMuted}
-        accessibilityLabel={STRINGS.accessibility.searchInput}
-        style={styles.searchInput}
-        autoCorrect={false}
-        returnKeyType="search"
-      />
+      <View style={styles.searchInputRow}>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={STRINGS.searchAdd.searchPlaceholder}
+          placeholderTextColor={COLORS.textMuted}
+          accessibilityLabel={STRINGS.accessibility.searchInput}
+          style={styles.searchInput}
+          autoCorrect={false}
+          returnKeyType="search"
+        />
+        {query.length > 0 ? (
+          <Pressable
+            onPress={() => setQuery('')}
+            accessibilityRole="button"
+            accessibilityLabel={STRINGS.accessibility.clearSearchButton}
+            style={({ pressed }) => [styles.clearSearchButton, pressed ? styles.pressed : null]}
+          >
+            <Ionicons name="close-circle" size={20} color={COLORS.textMuted} />
+          </Pressable>
+        ) : null}
+      </View>
 
-      {errorMessage ? <FeedbackBanner tone="error" message={errorMessage} /> : null}
-      {statusMessage ? <FeedbackBanner tone="info" message={statusMessage} /> : null}
+      {errorMessage ? (
+        <FeedbackBanner tone="error" message={errorMessage} onDismiss={clearMessages} />
+      ) : null}
+      {statusMessage ? (
+        <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
 
       <View style={styles.importCard}>
         <Text style={styles.cardTitle}>{STRINGS.searchAdd.localImportTitle}</Text>
@@ -106,7 +124,11 @@ export function SearchAddScreen() {
 
       {normalizedQuery ? (
         <View style={styles.resultsSection}>
-          <Text style={styles.sectionTitle}>{STRINGS.searchAdd.searchResultsTitle}</Text>
+          <Text style={styles.sectionTitle}>
+            {filteredTracks.length > 0
+              ? STRINGS.searchAdd.searchResultsCount(filteredTracks.length)
+              : STRINGS.searchAdd.searchResultsTitle}
+          </Text>
           {filteredTracks.length > 0 ? (
             <SortOrderBar value={librarySortOrder} onChange={setLibrarySortOrder} />
           ) : null}
@@ -150,17 +172,33 @@ export function SearchAddScreen() {
 }
 
 const styles = StyleSheet.create({
-  searchInput: {
-    ...TYPOGRAPHY.body,
+  searchInputRow: {
+    alignItems: 'center',
     backgroundColor: COLORS.surface,
     borderColor: COLORS.border,
     borderRadius: RADII.md,
     borderWidth: 1,
-    color: COLORS.textPrimary,
+    flexDirection: 'row',
     marginBottom: SPACING.md,
     minHeight: LAYOUT.minTouchTarget,
-    paddingHorizontal: SPACING.md,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
+  },
+  searchInput: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    flex: 1,
+    minHeight: LAYOUT.minTouchTarget,
     paddingVertical: SPACING.sm,
+  },
+  clearSearchButton: {
+    alignItems: 'center',
+    height: LAYOUT.minTouchTarget,
+    justifyContent: 'center',
+    width: LAYOUT.minTouchTarget,
+  },
+  pressed: {
+    opacity: 0.75,
   },
   importCard: {
     backgroundColor: COLORS.surface,

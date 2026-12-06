@@ -25,7 +25,7 @@ jest.mock('expo-sqlite', () => ({
     runAsync: jest.fn(async () => ({ lastInsertRowId: 1, changes: 1 })),
     getFirstAsync: jest.fn(async (sql: string) => {
       if (sql === 'PRAGMA user_version') {
-        return { user_version: 1 };
+        return { user_version: 2 };
       }
       if (sql.includes('COUNT(*)')) {
         return { count: 0 };
