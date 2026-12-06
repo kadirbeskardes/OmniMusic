@@ -1,13 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
 import { FeedbackBanner } from '@/components/FeedbackBanner';
 import { GroupSummaryRow } from '@/components/GroupSummaryRow';
+import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { SortOrderBar } from '@/components/SortOrderBar';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
+import { sortTracks } from '@/database/trackRepository';
 import { type LibraryFilter, useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
@@ -16,6 +20,7 @@ import type { Track } from '@/types/music';
 
 const FILTER_OPTIONS: readonly { readonly key: LibraryFilter; readonly label: string }[] = [
   { key: 'tracks', label: STRINGS.library.filters.tracks },
+  { key: 'favorites', label: STRINGS.library.filters.favorites },
   { key: 'artists', label: STRINGS.library.filters.artists },
   { key: 'albums', label: STRINGS.library.filters.albums },
 ];
@@ -36,8 +41,11 @@ interface GroupTrackListProps {
   readonly tracks: readonly Track[];
   readonly currentTrackId: string | null;
   readonly isPlaying: boolean;
+  readonly favoriteTrackIds: ReadonlySet<string>;
   readonly onBack: () => void;
   readonly onSelectTrack: (track: Track, queue: readonly Track[]) => void;
+  readonly onToggleFavorite: (track: Track) => void;
+  readonly onAddToPlaylist: (track: Track) => void;
   readonly onAddToQueue: (track: Track) => void;
 }
 
@@ -47,8 +55,11 @@ function GroupTrackList({
   tracks,
   currentTrackId,
   isPlaying,
+  favoriteTrackIds,
   onBack,
   onSelectTrack,
+  onToggleFavorite,
+  onAddToPlaylist,
   onAddToQueue,
 }: GroupTrackListProps) {
   return (
@@ -86,7 +97,10 @@ function GroupTrackList({
             track={track}
             isActive={track.id === currentTrackId}
             isPlaying={isPlaying}
+            isFavorite={favoriteTrackIds.has(track.id)}
             onPress={(selected) => onSelectTrack(selected, tracks)}
+            onToggleFavorite={onToggleFavorite}
+            onAddToPlaylist={onAddToPlaylist}
             onAddToQueue={onAddToQueue}
           />
         ))
@@ -96,16 +110,22 @@ function GroupTrackList({
 }
 
 export function LibraryScreen() {
+  const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
+
   const libraryFilter = useAppShellStore((state) => state.libraryFilter);
+  const librarySortOrder = useAppShellStore((state) => state.librarySortOrder);
   const selectedArtist = useAppShellStore((state) => state.selectedArtist);
   const selectedAlbum = useAppShellStore((state) => state.selectedAlbum);
   const setLibraryFilter = useAppShellStore((state) => state.setLibraryFilter);
+  const setLibrarySortOrder = useAppShellStore((state) => state.setLibrarySortOrder);
   const setSelectedArtist = useAppShellStore((state) => state.setSelectedArtist);
   const setSelectedAlbum = useAppShellStore((state) => state.setSelectedAlbum);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const artists = useLibraryStore((state) => state.artists);
   const albums = useLibraryStore((state) => state.albums);
+  const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
+  const favoriteTracks = useLibraryStore((state) => state.favoriteTracks);
   const permissionState = useLibraryStore((state) => state.permissionState);
   const isScanning = useLibraryStore((state) => state.isScanning);
   const isImporting = useLibraryStore((state) => state.isImporting);
@@ -115,11 +135,48 @@ export function LibraryScreen() {
   const requestPermissionAndScan = useLibraryStore((state) => state.requestPermissionAndScan);
   const scanDeviceLibrary = useLibraryStore((state) => state.scanDeviceLibrary);
   const importLocalFiles = useLibraryStore((state) => state.importLocalFiles);
+  const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
+  const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const playTrack = usePlaybackStore((state) => state.playTrack);
   const addToQueue = usePlaybackStore((state) => state.addToQueue);
+
+  const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
+  const sortedTracks = useMemo(
+    () => sortTracks(tracks, librarySortOrder),
+    [librarySortOrder, tracks],
+  );
+  const sortedFavoriteTracks = useMemo(
+    () => sortTracks(favoriteTracks, librarySortOrder),
+    [favoriteTracks, librarySortOrder],
+  );
+  const artistGroupTracks = useMemo(() => {
+    if (selectedArtist === null) {
+      return [];
+    }
+    return sortTracks(
+      tracks.filter((track) => normalizeArtistName(track.artist) === selectedArtist),
+      librarySortOrder,
+    );
+  }, [librarySortOrder, selectedArtist, tracks]);
+  const albumGroupTracks = useMemo(() => {
+    if (selectedAlbum === null) {
+      return [];
+    }
+    return sortTracks(
+      tracks.filter((track) => normalizeAlbumTitle(track.album) === selectedAlbum.title),
+      librarySortOrder,
+    );
+  }, [librarySortOrder, selectedAlbum, tracks]);
+
+  const showSortBar =
+    tracks.length > 0 &&
+    (libraryFilter === 'tracks' ||
+      (libraryFilter === 'favorites' && sortedFavoriteTracks.length > 0) ||
+      (libraryFilter === 'artists' && selectedArtist !== null) ||
+      (libraryFilter === 'albums' && selectedAlbum !== null));
 
   const permissionDescription =
     permissionState === 'blocked'
@@ -164,10 +221,13 @@ export function LibraryScreen() {
           message={errorMessage}
           actionLabel={STRINGS.common.retry}
           onAction={() => void initializeLibrary()}
+          onDismiss={clearMessages}
         />
       ) : null}
 
-      {statusMessage ? <FeedbackBanner tone="info" message={statusMessage} /> : null}
+      {statusMessage ? (
+        <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
 
       {permissionState !== 'granted' ? (
         <View style={styles.permissionCard}>
@@ -219,6 +279,10 @@ export function LibraryScreen() {
         </View>
       )}
 
+      {showSortBar ? (
+        <SortOrderBar value={librarySortOrder} onChange={setLibrarySortOrder} />
+      ) : null}
+
       {tracks.length === 0 ? (
         <EmptyStateCard
           icon="musical-notes-outline"
@@ -227,26 +291,56 @@ export function LibraryScreen() {
         />
       ) : libraryFilter === 'tracks' ? (
         <View>
-          {tracks.map((track) => (
+          {sortedTracks.map((track) => (
             <TrackRow
               key={track.id}
               track={track}
               isActive={track.id === currentTrackId}
               isPlaying={isPlaying}
-              onPress={(selected) => void playTrack(selected, tracks)}
+              isFavorite={favoriteSet.has(track.id)}
+              onPress={(selected) => void playTrack(selected, sortedTracks)}
+              onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
+              onAddToPlaylist={setPlaylistModalTrack}
               onAddToQueue={(selected) => void addToQueue(selected)}
             />
           ))}
         </View>
+      ) : libraryFilter === 'favorites' ? (
+        sortedFavoriteTracks.length === 0 ? (
+          <EmptyStateCard
+            icon="heart-outline"
+            title={STRINGS.library.favoritesEmptyTitle}
+            description={STRINGS.library.favoritesEmptyDescription}
+          />
+        ) : (
+          <View>
+            {sortedFavoriteTracks.map((track) => (
+              <TrackRow
+                key={track.id}
+                track={track}
+                isActive={track.id === currentTrackId}
+                isPlaying={isPlaying}
+                isFavorite
+                onPress={(selected) => void playTrack(selected, sortedFavoriteTracks)}
+                onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
+                onAddToPlaylist={setPlaylistModalTrack}
+                onAddToQueue={(selected) => void addToQueue(selected)}
+              />
+            ))}
+          </View>
+        )
       ) : libraryFilter === 'artists' ? (
         selectedArtist !== null ? (
           <GroupTrackList
             title={selectedArtist}
-            tracks={tracks.filter((track) => normalizeArtistName(track.artist) === selectedArtist)}
+            tracks={artistGroupTracks}
             currentTrackId={currentTrackId}
             isPlaying={isPlaying}
+            favoriteTrackIds={favoriteSet}
             onBack={() => setSelectedArtist(null)}
             onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+            onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
+            onAddToPlaylist={setPlaylistModalTrack}
             onAddToQueue={(selected) => void addToQueue(selected)}
           />
         ) : (
@@ -266,13 +360,14 @@ export function LibraryScreen() {
         <GroupTrackList
           title={selectedAlbum.title}
           subtitle={selectedAlbum.artist}
-          tracks={tracks.filter(
-            (track) => normalizeAlbumTitle(track.album) === selectedAlbum.title,
-          )}
+          tracks={albumGroupTracks}
           currentTrackId={currentTrackId}
           isPlaying={isPlaying}
+          favoriteTrackIds={favoriteSet}
           onBack={() => setSelectedAlbum(null)}
           onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+          onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
+          onAddToPlaylist={setPlaylistModalTrack}
           onAddToQueue={(selected) => void addToQueue(selected)}
         />
       ) : (
@@ -289,6 +384,12 @@ export function LibraryScreen() {
           ))}
         </View>
       )}
+
+      <PlaylistPickerModal
+        visible={playlistModalTrack !== null}
+        track={playlistModalTrack}
+        onClose={() => setPlaylistModalTrack(null)}
+      />
     </ScreenContainer>
   );
 }
@@ -296,6 +397,7 @@ export function LibraryScreen() {
 const styles = StyleSheet.create({
   filterRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: SPACING.sm,
     marginBottom: SPACING.md,
   },

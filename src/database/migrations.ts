@@ -14,7 +14,7 @@ export interface SqlExecutor {
   withTransactionAsync(task: () => Promise<void>): Promise<void>;
 }
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export type DatabaseMigrationErrorCode = 'UNSUPPORTED_SCHEMA_VERSION' | 'MIGRATION_FAILED';
 
@@ -110,6 +110,14 @@ const MIGRATION_V1_SQL = `
     ON play_history(played_at DESC);
 `;
 
+const MIGRATION_V2_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_favorites_created_at
+    ON favorites(created_at DESC);
+
+  CREATE INDEX IF NOT EXISTS idx_playlist_tracks_order
+    ON playlist_tracks(playlist_id, position ASC);
+`;
+
 interface UserVersionRow {
   readonly user_version: number;
 }
@@ -143,6 +151,9 @@ export async function migrateDatabase(db: SqlExecutor): Promise<number> {
     await db.withTransactionAsync(async () => {
       if (currentVersion < 1) {
         await db.execAsync(MIGRATION_V1_SQL);
+      }
+      if (currentVersion < 2) {
+        await db.execAsync(MIGRATION_V2_SQL);
       }
       await db.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     });

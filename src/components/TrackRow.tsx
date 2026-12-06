@@ -11,10 +11,22 @@ interface TrackRowProps {
   readonly isActive: boolean;
   readonly isPlaying: boolean;
   readonly onPress: (track: Track) => void;
+  readonly isFavorite?: boolean;
+  readonly onToggleFavorite?: (track: Track) => void;
+  readonly onAddToPlaylist?: (track: Track) => void;
   readonly onAddToQueue?: (track: Track) => void;
 }
 
-export function TrackRow({ track, isActive, isPlaying, onPress, onAddToQueue }: TrackRowProps) {
+export function TrackRow({
+  track,
+  isActive,
+  isPlaying,
+  onPress,
+  isFavorite = false,
+  onToggleFavorite,
+  onAddToPlaylist,
+  onAddToQueue,
+}: TrackRowProps) {
   const artistName = track.artist ?? STRINGS.common.unknownArtist;
   const subtitle = track.album ? `${artistName} · ${track.album}` : artistName;
   const durationLabel = formatDurationMs(track.durationMs);
@@ -48,16 +60,48 @@ export function TrackRow({ track, isActive, isPlaying, onPress, onAddToQueue }: 
         <Text style={styles.duration}>{durationLabel}</Text>
       </Pressable>
 
-      {onAddToQueue ? (
-        <Pressable
-          onPress={() => onAddToQueue(track)}
-          accessibilityRole="button"
-          accessibilityLabel={STRINGS.accessibility.addToQueueButton(track.title)}
-          style={({ pressed }) => [styles.queueButton, pressed ? styles.rowPressed : null]}
-        >
-          <Ionicons name="add-circle-outline" size={20} color={COLORS.textSecondary} />
-        </Pressable>
-      ) : null}
+      <View style={styles.actionsRow}>
+        {onToggleFavorite ? (
+          <Pressable
+            onPress={() => onToggleFavorite(track)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityState={{ selected: isFavorite }}
+            accessibilityLabel={STRINGS.accessibility.toggleFavoriteButton(track.title, isFavorite)}
+            style={({ pressed }) => [styles.actionButton, pressed ? styles.rowPressed : null]}
+          >
+            <Ionicons
+              name={isFavorite ? 'heart' : 'heart-outline'}
+              size={20}
+              color={isFavorite ? COLORS.accent : COLORS.textSecondary}
+            />
+          </Pressable>
+        ) : null}
+
+        {onAddToPlaylist ? (
+          <Pressable
+            onPress={() => onAddToPlaylist(track)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={STRINGS.accessibility.addToPlaylistButton(track.title)}
+            style={({ pressed }) => [styles.actionButton, pressed ? styles.rowPressed : null]}
+          >
+            <Ionicons name="list-outline" size={20} color={COLORS.textSecondary} />
+          </Pressable>
+        ) : null}
+
+        {onAddToQueue ? (
+          <Pressable
+            onPress={() => onAddToQueue(track)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={STRINGS.accessibility.addToQueueButton(track.title)}
+            style={({ pressed }) => [styles.actionButton, pressed ? styles.rowPressed : null]}
+          >
+            <Ionicons name="add-circle-outline" size={20} color={COLORS.textSecondary} />
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -122,10 +166,14 @@ const styles = StyleSheet.create({
     marginLeft: SPACING.sm,
     marginRight: SPACING.xs,
   },
-  queueButton: {
+  actionsRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+  },
+  actionButton: {
     alignItems: 'center',
     height: LAYOUT.minTouchTarget,
     justifyContent: 'center',
-    width: LAYOUT.minTouchTarget,
+    width: 40,
   },
 });

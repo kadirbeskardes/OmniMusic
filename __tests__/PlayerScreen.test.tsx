@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { STRINGS } from '@/constants/strings';
 import { PlayerScreen } from '@/features/player/PlayerScreen';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import type { Track } from '@/types/music';
 
@@ -81,6 +82,20 @@ const TRACK_2: Track = {
 describe('PlayerScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    useLibraryStore.setState({
+      tracks: [],
+      artists: [],
+      albums: [],
+      recentTracks: [],
+      playHistory: [],
+      favoriteTrackIds: [],
+      favoriteTracks: [],
+      playlists: [],
+      activePlaylistId: null,
+      activePlaylistTracks: [],
+      statusMessage: null,
+      errorMessage: null,
+    });
     usePlaybackStore.getState().disposePlayback();
     usePlaybackStore.setState({
       originalQueue: [],
@@ -151,5 +166,47 @@ describe('PlayerScreen', () => {
     );
     expect(usePlaybackStore.getState().queue.map((t) => t.id)).toEqual(['trk_1']);
     expect(usePlaybackStore.getState().currentIndex).toBe(0);
+  });
+
+  it('toggles favorite, opens playlist picker, and shows dismissible library feedback', async () => {
+    const toggleFavoriteSpy = jest.fn(async () => true);
+    const addTrackSpy = jest.fn(async () => {
+      useLibraryStore.setState({ statusMessage: STRINGS.playlists.addedToPlaylist('Yolculuk') });
+      return true;
+    });
+    useLibraryStore.setState({
+      playlists: [
+        {
+          id: 'pl_1',
+          name: 'Yolculuk',
+          description: null,
+          trackCount: 0,
+          createdAt: '2026-12-06T00:00:00Z',
+          updatedAt: '2026-12-06T00:00:00Z',
+        },
+      ],
+      toggleFavorite: toggleFavoriteSpy,
+      addTrackToPlaylist: addTrackSpy,
+    });
+
+    await usePlaybackStore.getState().playTrack(TRACK_1, [TRACK_1]);
+    await render(<PlayerScreen />);
+
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.toggleFavoriteButton('First Song', false)),
+    );
+    expect(toggleFavoriteSpy).toHaveBeenCalledWith('trk_1');
+
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.addToPlaylistButton('First Song')),
+    );
+    expect(await screen.findByText(STRINGS.playlists.pickerTitle)).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Yolculuk'));
+    expect(addTrackSpy).toHaveBeenCalledWith('pl_1', 'trk_1');
+    expect(await screen.findByText(STRINGS.playlists.addedToPlaylist('Yolculuk'))).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.dismissBanner));
+    expect(screen.queryByText(STRINGS.playlists.addedToPlaylist('Yolculuk'))).toBeNull();
   });
 });

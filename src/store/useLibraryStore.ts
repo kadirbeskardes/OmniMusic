@@ -4,10 +4,25 @@ import { STRINGS } from '@/constants/strings';
 import { runWithDatabase } from '@/database/client';
 import { DatabaseMigrationError } from '@/database/migrations';
 import {
+  addTrackToPlaylist as addTrackToPlaylistRow,
+  createPlaylist as createPlaylistRow,
+  deletePlaylist as deletePlaylistRow,
+  getAllPlaylists,
+  getPlaylistTracks,
+  moveTrackInPlaylist as moveTrackInPlaylistRow,
+  removeTrackFromPlaylist as removeTrackFromPlaylistRow,
+  updatePlaylistMetadata,
+} from '@/database/playlistRepository';
+import {
+  clearPlayHistory as clearPlayHistoryRows,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
+  getFavoriteTrackIds,
+  getFavoriteTracks,
+  getPlayHistoryItems,
   getRecentTracks,
+  toggleFavoriteTrack,
   upsertTracks,
 } from '@/database/trackRepository';
 import { pickAndStageLocalAudioFiles } from '@/services/documentImportService';
@@ -22,6 +37,8 @@ import type {
   DocumentImportResult,
   MediaPermissionState,
   MediaScanResult,
+  PlayHistoryTrackItem,
+  PlaylistSummary,
   Track,
 } from '@/types/music';
 
@@ -30,6 +47,12 @@ interface LibraryState {
   readonly artists: readonly ArtistSummary[];
   readonly albums: readonly AlbumSummary[];
   readonly recentTracks: readonly Track[];
+  readonly playHistory: readonly PlayHistoryTrackItem[];
+  readonly favoriteTrackIds: readonly string[];
+  readonly favoriteTracks: readonly Track[];
+  readonly playlists: readonly PlaylistSummary[];
+  readonly activePlaylistId: string | null;
+  readonly activePlaylistTracks: readonly Track[];
   readonly permissionState: MediaPermissionState;
   readonly isInitializing: boolean;
   readonly isScanning: boolean;
@@ -43,8 +66,31 @@ interface LibraryState {
   readonly requestPermissionAndScan: () => Promise<void>;
   readonly scanDeviceLibrary: () => Promise<MediaScanResult | null>;
   readonly importLocalFiles: () => Promise<DocumentImportResult | null>;
+  readonly toggleFavorite: (trackId: string) => Promise<boolean>;
+  readonly clearHistory: () => Promise<void>;
+  readonly createPlaylist: (
+    name: string,
+    description?: string | null,
+  ) => Promise<PlaylistSummary | null>;
+  readonly renamePlaylist: (
+    playlistId: string,
+    name: string,
+    description?: string | null,
+  ) => Promise<void>;
+  readonly deletePlaylist: (playlistId: string) => Promise<void>;
+  readonly openPlaylist: (playlistId: string) => Promise<void>;
+  readonly closePlaylist: () => void;
+  readonly addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<boolean>;
+  readonly removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  readonly movePlaylistTrack: (
+    playlistId: string,
+    fromIndex: number,
+    toIndex: number,
+  ) => Promise<void>;
   readonly clearMessages: () => void;
 }
+
+let playlistOpenRequestId = 0;
 
 function formatDatabaseErrorMessage(error: unknown): string {
   if (error instanceof DatabaseMigrationError && error.code === 'UNSUPPORTED_SCHEMA_VERSION') {
@@ -53,15 +99,43 @@ function formatDatabaseErrorMessage(error: unknown): string {
   return STRINGS.errors.databaseMigrationFailed;
 }
 
-async function loadLibrarySnapshot() {
+async function loadLibrarySnapshot(activePlaylistId: string | null) {
   return runWithDatabase(async (db) => {
-    const [tracks, artists, albums, recentTracks] = await Promise.all([
+    const [
+      tracks,
+      artists,
+      albums,
+      recentTracks,
+      playHistory,
+      favoriteTrackIds,
+      favoriteTracks,
+      playlists,
+      activePlaylistTracks,
+    ] = await Promise.all([
       getAllTracks(db),
       getArtistsSummary(db, STRINGS.common.unknownArtist),
       getAlbumsSummary(db, STRINGS.common.unknownAlbum),
       getRecentTracks(db, 10),
+      getPlayHistoryItems(db, 50),
+      getFavoriteTrackIds(db),
+      getFavoriteTracks(db),
+      getAllPlaylists(db),
+      activePlaylistId ? getPlaylistTracks(db, activePlaylistId) : Promise.resolve([]),
     ]);
-    return { tracks, artists, albums, recentTracks };
+    const hasActivePlaylist =
+      activePlaylistId !== null && playlists.some((item) => item.id === activePlaylistId);
+    return {
+      tracks,
+      artists,
+      albums,
+      recentTracks,
+      playHistory,
+      favoriteTrackIds,
+      favoriteTracks,
+      playlists,
+      activePlaylistId: hasActivePlaylist ? activePlaylistId : null,
+      activePlaylistTracks: hasActivePlaylist ? activePlaylistTracks : [],
+    };
   });
 }
 
@@ -70,6 +144,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   artists: [],
   albums: [],
   recentTracks: [],
+  playHistory: [],
+  favoriteTrackIds: [],
+  favoriteTracks: [],
+  playlists: [],
+  activePlaylistId: null,
+  activePlaylistTracks: [],
   permissionState: 'unknown',
   isInitializing: false,
   isScanning: false,
@@ -82,7 +162,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   refreshLibraryData: async () => {
     try {
-      const snapshot = await loadLibrarySnapshot();
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
       set({
         ...snapshot,
         initialized: true,
@@ -114,7 +194,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
     try {
       const [snapshot, permissionState] = await Promise.all([
-        loadLibrarySnapshot(),
+        loadLibrarySnapshot(get().activePlaylistId),
         checkAudioMediaPermission().catch(() => 'unknown' as const),
       ]);
       set({
@@ -164,7 +244,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
       const inputs = await scanLocalMediaStoreAudio();
       const saved = await runWithDatabase((db) => upsertTracks(db, inputs));
-      const snapshot = await loadLibrarySnapshot();
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
 
       set({
         ...snapshot,
@@ -204,7 +284,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }
 
       const savedTracks = await runWithDatabase((db) => upsertTracks(db, outcome.tracks));
-      const snapshot = await loadLibrarySnapshot();
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
 
       const statusMessage =
         savedTracks.length > 0
@@ -229,6 +309,170 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         errorMessage: STRINGS.errors.documentImportFailed,
       });
       return null;
+    }
+  },
+
+  toggleFavorite: async (trackId) => {
+    try {
+      const isFavorite = await runWithDatabase((db) => toggleFavoriteTrack(db, trackId));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: null,
+        errorMessage: null,
+      });
+      return isFavorite;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return get().favoriteTrackIds.includes(trackId);
+    }
+  },
+
+  clearHistory: async () => {
+    try {
+      await runWithDatabase((db) => clearPlayHistoryRows(db));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: STRINGS.home.historyClearedMessage,
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  createPlaylist: async (name, description = null) => {
+    if (!name.trim()) {
+      set({ errorMessage: STRINGS.playlists.emptyNameError });
+      return null;
+    }
+    try {
+      const created = await runWithDatabase((db) => createPlaylistRow(db, name, description));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: STRINGS.playlists.playlistCreated(created.name),
+        errorMessage: null,
+      });
+      return created;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return null;
+    }
+  },
+
+  renamePlaylist: async (playlistId, name, description = null) => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      set({ errorMessage: STRINGS.playlists.emptyNameError });
+      return;
+    }
+    try {
+      await runWithDatabase((db) =>
+        updatePlaylistMetadata(db, playlistId, trimmedName, description),
+      );
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: STRINGS.playlists.playlistRenamed(trimmedName),
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  deletePlaylist: async (playlistId) => {
+    try {
+      if (get().activePlaylistId === playlistId) {
+        playlistOpenRequestId += 1;
+      }
+      await runWithDatabase((db) => deletePlaylistRow(db, playlistId));
+      const nextActiveId = get().activePlaylistId === playlistId ? null : get().activePlaylistId;
+      const snapshot = await loadLibrarySnapshot(nextActiveId);
+      set({
+        ...snapshot,
+        activePlaylistId: nextActiveId,
+        statusMessage: STRINGS.playlists.playlistDeleted,
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  openPlaylist: async (playlistId) => {
+    const requestId = ++playlistOpenRequestId;
+    try {
+      const tracks = await runWithDatabase((db) => getPlaylistTracks(db, playlistId));
+      if (requestId !== playlistOpenRequestId) {
+        return;
+      }
+      set({
+        activePlaylistId: playlistId,
+        activePlaylistTracks: tracks,
+        errorMessage: null,
+      });
+    } catch {
+      if (requestId !== playlistOpenRequestId) {
+        return;
+      }
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  closePlaylist: () => {
+    playlistOpenRequestId += 1;
+    set({ activePlaylistId: null, activePlaylistTracks: [] });
+  },
+
+  addTrackToPlaylist: async (playlistId, trackId) => {
+    try {
+      const added = await runWithDatabase((db) => addTrackToPlaylistRow(db, playlistId, trackId));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      const playlistName = snapshot.playlists.find((item) => item.id === playlistId)?.name ?? '';
+      set({
+        ...snapshot,
+        statusMessage: playlistName
+          ? added
+            ? STRINGS.playlists.addedToPlaylist(playlistName)
+            : STRINGS.playlists.alreadyInPlaylist(playlistName)
+          : null,
+        errorMessage: null,
+      });
+      return added;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return false;
+    }
+  },
+
+  removeTrackFromPlaylist: async (playlistId, trackId) => {
+    try {
+      await runWithDatabase((db) => removeTrackFromPlaylistRow(db, playlistId, trackId));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: null,
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  movePlaylistTrack: async (playlistId, fromIndex, toIndex) => {
+    try {
+      await runWithDatabase((db) => moveTrackInPlaylistRow(db, playlistId, fromIndex, toIndex));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: null,
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
     }
   },
 }));
