@@ -46,7 +46,7 @@ function isValidArtworkUrl(raw: string | null | undefined): raw is string {
   if (!raw) {
     return false;
   }
-  return raw.startsWith('https://') || raw.startsWith('http://') || raw.startsWith('file://');
+  return raw.startsWith('https://') || raw.startsWith('file://');
 }
 
 function toAudioMetadata(item: PlaybackTrackMetadata): AudioMetadata {

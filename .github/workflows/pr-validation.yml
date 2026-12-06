@@ -14,12 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  static-and-unit-checks:
-    name: TypeScript, Lint, Tests & Isolation
+  sast-supply-chain-and-secrets:
+    name: SAST, Secret Entropy, Supply Chain, SBOM & Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout PR code
+      - name: Checkout PR code with full history for secret scanning
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -27,7 +30,7 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies
+      - name: Install dependencies cleanly from lockfile
         run: npm ci
 
       - name: Enforce manual release promotion policy
@@ -40,32 +43,148 @@ jobs:
             exit 1
           fi
 
-      - name: Static security & isolation checks
+      - name: Scan PR commit diff history for leaked secrets and keystores
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p security-reports
+          git fetch origin "$BASE_REF" --depth=100
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/git-diff-secrets.json \
+            git-diff-secrets --base "origin/${BASE_REF}" --head HEAD
+
+      - name: Scan entire tracked repository for secret patterns, JKS headers, and high-entropy credentials
+        run: |
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/repo-entropy-secrets.json \
+            repo-entropy-secrets
+
+      - name: Static repository safety and environment isolation checks
         run: python3 .github/scripts/verify_isolation.py repo-safety
+
+      - name: Deep multi-language SAST (TypeScript, Kotlin, Python CI AST & workflow hardening)
+        run: |
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/source-sast.json \
+            source-sast
+
+      - name: Supply-chain lockfile SRI integrity and lifecycle install-script audit
+        run: |
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/lockfile-integrity.json \
+            lockfile-integrity
+
+      - name: Generate CycloneDX 1.5 SBOM and audit dependency licenses
+        run: |
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/sbom-licenses.json \
+            sbom-and-licenses --sbom-out security-reports/sbom.cdx.json
+
+      - name: Verify npm registry cryptographic signatures and provenance attestations
+        run: npm audit signatures
+
+      - name: Production dependency vulnerability audit (high/critical fail-closed) and full audit snapshot
+        run: |
+          set -euo pipefail
+          npm audit --omit=dev --audit-level=high
+          npm audit --json > security-reports/npm-audit-full.json || true
 
       - name: TypeScript strict check
         run: npm run typecheck
 
-      - name: ESLint check
+      - name: ESLint zero-warnings check
         run: npm run lint
 
       - name: Prettier format check
         run: npm run format:check
 
-      - name: Unit tests
-        run: npm run test:ci
+      - name: Upload SAST, secret scan, and SBOM security reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-sast-sbom-reports-${{ github.run_number }}
+          path: security-reports/
+          retention-days: 14
+          if-no-files-found: ignore
 
-      - name: Verify production bundle isolation
-        if: github.base_ref == 'release'
+  tests-pentest-fuzzing-and-isolation:
+    name: Coverage, Active Pentest, Fuzzing & Bundle Isolation
+    needs: sast-supply-chain-and-secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Full unit and real SQLite integration test suite with coverage
+        run: npm run test:ci -- --coverage --verbose
+
+      - name: Exhaustive security, penetration, SQLi, SSRF, and deterministic fuzzing Jest pass
         run: |
+          npx jest --ci --runInBand --verbose \
+            __tests__/securityPenetration.test.ts \
+            __tests__/manifestValidator.test.ts \
+            __tests__/updateService.test.ts \
+            __tests__/UpdateModal.test.tsx \
+            __tests__/useUpdaterStore.test.ts \
+            __tests__/providers.test.ts \
+            __tests__/databaseSqlite.test.ts \
+            __tests__/environments.test.tsx
+
+      - name: Adversarial update manifest generator penetration checks (16 negative vectors)
+        run: |
+          mkdir -p security-reports
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/manifest-adversarial.json \
+            manifest-adversarial
+
+      - name: Active penetration testing, adversarial server simulation, APK mutation self-test & 10k fuzzer
+        run: |
+          mkdir -p security-reports
+          python3 .github/scripts/pentest_suite.py \
+            --report-json security-reports/pentest-suite.json \
+            all --iterations 10000
+
+      - name: Verify production Hermes bundle isolation (zero test/debug leakage)
+        run: |
+          set -euo pipefail
           npm run export:prod:android
           python3 .github/scripts/verify_isolation.py prod-bundle 'dist-prod-check/_expo/static/js/android/*.hbc'
           rm -rf dist-prod-check
 
-  android-config-check:
-    name: Android Prebuild & Gradle Config (${{ github.base_ref }})
-    needs: static-and-unit-checks
+      - name: Verify test Hermes bundle contains test/debug instrumentation
+        run: |
+          set -euo pipefail
+          APP_VARIANT=test npx expo export --platform android --output-dir dist-test-check
+          python3 .github/scripts/verify_isolation.py test-bundle 'dist-test-check/_expo/static/js/android/*.hbc'
+          rm -rf dist-test-check
+
+      - name: Upload penetration test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-pentest-coverage-reports-${{ github.run_number }}
+          path: |
+            security-reports/
+            coverage/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  android-native-security-and-attack-surface:
+    name: Android Native Kotlin, Lint, Manifest & Attack Surface (${{ github.base_ref }})
+    needs: tests-pentest-fuzzing-and-isolation
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       APP_VARIANT: ${{ github.base_ref == 'release' && 'production' || 'test' }}
     steps:
@@ -92,7 +211,7 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Install dependencies
+      - name: Install dependencies cleanly from lockfile
         run: npm ci
 
       - name: Run Expo prebuild for target variant
@@ -106,10 +225,75 @@ jobs:
       - name: Verify generated Android configuration
         run: python3 .github/scripts/verify_android_config.py --variant "$APP_VARIANT"
 
-      - name: Verify Gradle manifest resolution
+      - name: Compile Kotlin updater (debug & release), run security JUnit suite, and run Android Lint
         run: |
+          cd android
+          ./gradlew \
+            :omnimusic-updater:compileDebugKotlin \
+            :omnimusic-updater:compileReleaseKotlin \
+            :omnimusic-updater:testDebugUnitTest \
+            :omnimusic-updater:lint
+
+      - name: Merge AndroidManifest (debug & release) and audit permissions, exported components & deep links
+        run: |
+          set -euo pipefail
+          mkdir -p security-reports
           if [ "$APP_VARIANT" = "production" ]; then
             (cd android && ./gradlew :app:processReleaseMainManifest)
+            MANIFEST_FILE="android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+            python3 .github/scripts/security_audit.py \
+              --report-json security-reports/merged-manifest-release.json \
+              merged-manifest "$MANIFEST_FILE" --variant production
           else
-            (cd android && ./gradlew :app:processDebugMainManifest)
+            (cd android && ./gradlew :app:processReleaseMainManifest :app:processDebugMainManifest)
+            python3 .github/scripts/security_audit.py \
+              --report-json security-reports/merged-manifest-release.json \
+              merged-manifest "android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml" \
+              --variant test --build-type release
+            python3 .github/scripts/security_audit.py \
+              --report-json security-reports/merged-manifest-debug.json \
+              merged-manifest "android/app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml" \
+              --variant test --build-type debug
           fi
+
+      - name: Cross-check production Android prebuild and merged production manifest attack surface
+        if: github.base_ref == 'main'
+        run: |
+          set -euo pipefail
+          mkdir -p security-reports
+          npm run prebuild:prod
+          python3 .github/scripts/verify_android_config.py --variant production
+          (cd android && ./gradlew :app:processReleaseMainManifest)
+          python3 .github/scripts/security_audit.py \
+            --report-json security-reports/merged-manifest-prod-crosscheck.json \
+            merged-manifest "android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml" \
+            --variant production
+
+      - name: Upload native Android security, Lint, and Kotlin JUnit reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-android-native-security-reports-${{ github.run_number }}
+          path: |
+            security-reports/
+            modules/omnimusic-updater/android/build/reports/
+            modules/omnimusic-updater/android/build/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Publish comprehensive PR security & penetration summary
+        if: always()
+        run: |
+          {
+            echo "### OmniMusic Comprehensive PR Security, Penetration & Hardening Gate"
+            echo ""
+            echo "| Stage | Target / Coverage | Status |"
+            echo "|---|---|---|"
+            echo "| Branch & Variant | \`${GITHUB_BASE_REF}\` (\`${APP_VARIANT}\`) | Enforced |"
+            echo "| Secret & Entropy Scan | PR git history diff + full tracked repo + JKS headers | Executed |"
+            echo "| Multi-Language SAST | TS/TSX sinks, Kotlin guards, Python CI AST, Workflow hardening | Executed |"
+            echo "| Supply Chain & SBOM | Lockfile SRI, install-script allowlist, CycloneDX 1.5 SBOM, licenses, \`npm audit signatures\`, \`npm audit --omit=dev --audit-level=high\` | Executed |"
+            echo "| Active Pentest & Fuzzing | Real SQLite SQLi, 16 adversarial manifest vectors, live HTTP attack server, 9 APK mutation self-tests, 10,000+ fuzzed inputs | Executed |"
+            echo "| Bundle Isolation | Production Hermes (zero debug leak) + Test Hermes (debug markers verified) | Executed |"
+            echo "| Android Native Security | Kotlin Debug & Release compile + JUnit security suite + Android Lint + Debug/Release/Prod merged manifest attack-surface audit | Executed |"
+          } >> "$GITHUB_STEP_SUMMARY"

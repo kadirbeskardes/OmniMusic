@@ -1,6 +1,17 @@
 export type LocalProviderId = 'local_mediastore' | 'local_file';
 
-export type PlaybackMode = 'local_file';
+export type RemoteCatalogProviderId =
+  | 'youtube_official'
+  | 'soundcloud_official'
+  | 'dailymotion_official'
+  | 'oembed_catalog'
+  | 'audius_official'
+  | 'internet_archive'
+  | 'rss_audio_feed';
+
+export type TrackProviderId = LocalProviderId | RemoteCatalogProviderId | 'direct_audio_url';
+
+export type PlaybackMode = 'local_file' | 'authorized_stream' | 'official_external';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -8,7 +19,7 @@ export type TrackSortOrder = 'title_asc' | 'artist_asc' | 'recent_added' | 'dura
 
 export interface Track {
   readonly id: string;
-  readonly providerId: LocalProviderId;
+  readonly providerId: TrackProviderId;
   readonly providerContentId: string | null;
   readonly title: string;
   readonly artist: string | null;
@@ -16,6 +27,14 @@ export interface Track {
   readonly durationMs: number | null;
   readonly artworkUri: string | null;
   readonly localUri: string | null;
+  /**
+   * Ephemeral HTTPS stream URI for authorized direct audio playback (never persisted to SQLite).
+   */
+  readonly streamUrl?: string | null;
+  /**
+   * Optional ISO-8601 expiry timestamp for signed/temporary stream URLs.
+   */
+  readonly expiresAt?: string | null;
   readonly playbackMode: PlaybackMode;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -23,14 +42,14 @@ export interface Track {
 
 export interface UpsertTrackInput {
   readonly id?: string;
-  readonly providerId: LocalProviderId;
+  readonly providerId: LocalProviderId | RemoteCatalogProviderId;
   readonly providerContentId: string | null;
   readonly title: string;
   readonly artist: string | null;
   readonly album: string | null;
   readonly durationMs: number | null;
   readonly artworkUri: string | null;
-  readonly localUri: string;
+  readonly localUri: string | null;
   readonly playbackMode: PlaybackMode;
 }
 

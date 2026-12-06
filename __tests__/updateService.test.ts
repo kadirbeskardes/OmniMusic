@@ -4,6 +4,7 @@ import type { UpdaterRuntimeBridge } from '@/services/updater/nativeUpdaterBridg
 import {
   AUTO_CHECK_INTERVAL_MS,
   checkForUpdates,
+  cleanupStagedUpdatesOnStartup,
   downloadAndVerifyUpdateApk,
   installVerifiedUpdateApk,
   shouldRunAutoUpdateCheck,
@@ -170,12 +171,19 @@ describe('updateService', () => {
     ).resolves.toMatchObject({ status: 'skipped' });
   });
 
-  it('delegates download verification and native installation cleanly', async () => {
+  it('delegates download verification, exact versionCode, startup cleanup, and native installation cleanly', async () => {
     const bridge = makeBridge();
     const downloadOutcome = await downloadAndVerifyUpdateApk(SAMPLE_MANIFEST, undefined, {
       bridge,
     });
     expect(downloadOutcome.status).toBe('verified');
+    expect(bridge.downloadAndVerifyApk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersionCode: SAMPLE_MANIFEST.versionCode,
+        expectedMinVersionCode: SAMPLE_MANIFEST.minimumSupportedVersionCode,
+      }),
+      undefined,
+    );
 
     if (downloadOutcome.status === 'verified') {
       const installOutcome = await installVerifiedUpdateApk(
@@ -184,11 +192,21 @@ describe('updateService', () => {
         { bridge },
       );
       expect(installOutcome).toEqual({ status: 'installed' });
+      expect(bridge.installVerifiedApk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedVersionCode: SAMPLE_MANIFEST.versionCode,
+          expectedMinVersionCode: SAMPLE_MANIFEST.minimumSupportedVersionCode,
+        }),
+      );
     }
+
+    await expect(cleanupStagedUpdatesOnStartup({ bridge })).resolves.toBe(true);
+    expect(bridge.cleanupStagedUpdates).toHaveBeenCalledTimes(1);
 
     const unsupportedBridge = makeBridge({ isSupported: jest.fn(() => false) });
     await expect(
       downloadAndVerifyUpdateApk(SAMPLE_MANIFEST, undefined, { bridge: unsupportedBridge }),
     ).resolves.toEqual({ status: 'failed', code: 'NATIVE_UPDATER_UNAVAILABLE' });
+    await expect(cleanupStagedUpdatesOnStartup({ bridge: unsupportedBridge })).resolves.toBe(false);
   });
 });

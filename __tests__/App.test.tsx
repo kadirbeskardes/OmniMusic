@@ -161,5 +161,6 @@ describe('OmniMusic Phase 1 App shell', () => {
     expect(await screen.findByText(DEBUG_STRINGS.databaseInspectorTitle)).toBeTruthy();
     expect(await screen.findByText(DEBUG_STRINGS.updaterSimulatorTitle)).toBeTruthy();
     expect(await screen.findByText(DEBUG_STRINGS.playbackInspectorTitle)).toBeTruthy();
+    expect(await screen.findByText(DEBUG_STRINGS.providerInspectorTitle)).toBeTruthy();
   });
 });

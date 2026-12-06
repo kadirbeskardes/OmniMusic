@@ -54,7 +54,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         backgroundImage: './assets/android-icon-background.png',
         monochromeImage: './assets/android-icon-monochrome.png',
       },
-      blockedPermissions: ['android.permission.RECORD_AUDIO'],
+      blockedPermissions: [
+        'android.permission.RECORD_AUDIO',
+        'android.permission.SYSTEM_ALERT_WINDOW',
+      ],
       predictiveBackGestureEnabled: false,
     },
     web: {

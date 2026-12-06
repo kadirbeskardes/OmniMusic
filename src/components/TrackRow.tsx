@@ -30,6 +30,14 @@ export function TrackRow({
   const artistName = track.artist ?? STRINGS.common.unknownArtist;
   const subtitle = track.album ? `${artistName} · ${track.album}` : artistName;
   const durationLabel = formatDurationMs(track.durationMs);
+  const iconName =
+    track.playbackMode === 'official_external'
+      ? 'open-outline'
+      : isActive && isPlaying
+        ? 'volume-high'
+        : track.playbackMode === 'authorized_stream'
+          ? 'radio-outline'
+          : 'musical-note';
 
   return (
     <View style={[styles.row, isActive ? styles.rowActive : null]}>
@@ -42,7 +50,7 @@ export function TrackRow({
       >
         <View style={[styles.iconBox, isActive ? styles.iconBoxActive : null]}>
           <Ionicons
-            name={isActive && isPlaying ? 'volume-high' : 'musical-note'}
+            name={iconName}
             size={18}
             color={isActive ? COLORS.accent : COLORS.textSecondary}
           />
@@ -90,7 +98,7 @@ export function TrackRow({
           </Pressable>
         ) : null}
 
-        {onAddToQueue ? (
+        {onAddToQueue && track.playbackMode !== 'official_external' ? (
           <Pressable
             onPress={() => onAddToQueue(track)}
             hitSlop={4}

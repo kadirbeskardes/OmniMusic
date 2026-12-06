@@ -2,9 +2,12 @@ import { appEnvironmentConfig } from '@env/app-config';
 import { runWithDatabase } from '@/database/client';
 import { getSetting, setSetting } from '@/database/settingsRepository';
 import {
+  constantTimeEqual,
   evaluateUpdateManifest,
+  MAX_MANIFEST_JSON_BYTES,
+  normalizeHexSha256,
   UpdateValidationError,
-  validateHttpsApkUrl,
+  validateManifestUrl,
   validateUpdateManifest,
 } from '@/services/updater/manifestValidator';
 import {
@@ -137,7 +140,7 @@ export async function checkForUpdates(
 
   let validatedManifestUrl: string;
   try {
-    validatedManifestUrl = validateHttpsApkUrl(updateChannel.manifestUrl);
+    validatedManifestUrl = validateManifestUrl(updateChannel.manifestUrl);
   } catch (error) {
     const code = error instanceof UpdateValidationError ? error.code : 'INSECURE_URL';
     return { status: 'failed', code, lastCheckedAt };
@@ -156,6 +159,9 @@ export async function checkForUpdates(
       },
       signal: controller.signal,
     });
+    if (typeof response.url === 'string' && response.url.trim().length > 0) {
+      validateManifestUrl(response.url);
+    }
     if (!response.ok) {
       return {
         status: 'failed',
@@ -163,8 +169,35 @@ export async function checkForUpdates(
         lastCheckedAt,
       };
     }
-    rawJson = await response.json();
+    const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+    if (contentType.includes('text/html')) {
+      return {
+        status: 'failed',
+        code: 'INVALID_MANIFEST',
+        lastCheckedAt,
+      };
+    }
+    if (typeof response.text === 'function') {
+      const bodyText = await response.text();
+      if (bodyText.length > MAX_MANIFEST_JSON_BYTES) {
+        return {
+          status: 'failed',
+          code: 'INVALID_MANIFEST',
+          lastCheckedAt,
+        };
+      }
+      rawJson = JSON.parse(bodyText) as unknown;
+    } else {
+      rawJson = await response.json();
+    }
   } catch (error) {
+    if (error instanceof UpdateValidationError) {
+      return {
+        status: 'failed',
+        code: error.code,
+        lastCheckedAt,
+      };
+    }
     const isSyntax = error instanceof SyntaxError;
     return {
       status: 'failed',
@@ -231,8 +264,24 @@ export async function downloadAndVerifyUpdateApk(
   }
 
   const installedInfo = bridge.getInstalledAppInfo();
-  const pinnedCert =
-    appEnvironmentConfig.updateChannel.pinnedCertSha256 ?? manifest.apk.signingCertificateSha256;
+  const trustedPinRaw =
+    appEnvironmentConfig.updateChannel.pinnedCertSha256 ??
+    installedInfo.signingCertSha256List[0] ??
+    null;
+  const pinnedCert = trustedPinRaw ? normalizeHexSha256(trustedPinRaw) : null;
+  if (!pinnedCert) {
+    return {
+      status: 'failed',
+      code: 'UNCONFIGURED_CHANNEL',
+    };
+  }
+  const manifestCert = normalizeHexSha256(manifest.apk.signingCertificateSha256);
+  if (!manifestCert || !constantTimeEqual(manifestCert, pinnedCert)) {
+    return {
+      status: 'failed',
+      code: 'CERTIFICATE_MISMATCH',
+    };
+  }
 
   const result = await bridge.downloadAndVerifyApk(
     {
@@ -241,6 +290,7 @@ export async function downloadAndVerifyUpdateApk(
       expectedSizeBytes: manifest.apk.sizeBytes,
       expectedSha256: manifest.apk.sha256,
       expectedPackageName: installedInfo.packageName,
+      expectedVersionCode: manifest.versionCode,
       expectedMinVersionCode: manifest.minimumSupportedVersionCode,
       expectedSigningCertSha256: pinnedCert,
       allowedHosts: appEnvironmentConfig.updateChannel.allowedApkHosts,
@@ -282,14 +332,31 @@ export async function installVerifiedUpdateApk(
   }
 
   const installedInfo = bridge.getInstalledAppInfo();
-  const pinnedCert =
-    appEnvironmentConfig.updateChannel.pinnedCertSha256 ?? manifest.apk.signingCertificateSha256;
+  const trustedPinRaw =
+    appEnvironmentConfig.updateChannel.pinnedCertSha256 ??
+    installedInfo.signingCertSha256List[0] ??
+    null;
+  const pinnedCert = trustedPinRaw ? normalizeHexSha256(trustedPinRaw) : null;
+  if (!pinnedCert) {
+    return {
+      status: 'failed',
+      code: 'UNCONFIGURED_CHANNEL',
+    };
+  }
+  const manifestCert = normalizeHexSha256(manifest.apk.signingCertificateSha256);
+  if (!manifestCert || !constantTimeEqual(manifestCert, pinnedCert)) {
+    return {
+      status: 'failed',
+      code: 'CERTIFICATE_MISMATCH',
+    };
+  }
 
   const result = await bridge.installVerifiedApk({
     filePath: staged.filePath,
     expectedSizeBytes: manifest.apk.sizeBytes,
     expectedSha256: manifest.apk.sha256,
     expectedPackageName: installedInfo.packageName,
+    expectedVersionCode: manifest.versionCode,
     expectedMinVersionCode: manifest.minimumSupportedVersionCode,
     expectedSigningCertSha256: pinnedCert,
   });
@@ -301,4 +368,21 @@ export async function installVerifiedUpdateApk(
     };
   }
   return result;
+}
+
+/**
+ * Best-effort cleanup of stale or interrupted staged APK files on startup.
+ */
+export async function cleanupStagedUpdatesOnStartup(
+  deps: UpdateServiceDependencies = {},
+): Promise<boolean> {
+  const bridge = deps.bridge ?? nativeUpdaterBridge;
+  if (!bridge.isSupported()) {
+    return false;
+  }
+  try {
+    return await bridge.cleanupStagedUpdates();
+  } catch {
+    return false;
+  }
 }

@@ -157,6 +157,14 @@ describe('useUpdaterStore', () => {
       status: 'cancelled',
       errorMessage: null,
     });
+
+    // Can re-launch install directly from cancelled state while stagedApk is intact
+    (installVerifiedUpdateApk as jest.Mock).mockResolvedValueOnce({ status: 'installed' });
+    await useUpdaterStore.getState().startInstall();
+    expect(useUpdaterStore.getState()).toMatchObject({
+      status: 'upToDate',
+      isModalVisible: false,
+    });
   });
 
   it('rejects installation and shows error on SHA256_MISMATCH', async () => {
@@ -179,5 +187,42 @@ describe('useUpdaterStore', () => {
       errorMessage: STRINGS.updater.errors.SHA256_MISMATCH,
     });
     expect(installVerifiedUpdateApk).not.toHaveBeenCalled();
+  });
+
+  it('prevents a stale cancelled download attempt from overwriting a newer retry attempt', async () => {
+    useUpdaterStore.setState({
+      status: 'updateAvailable',
+      availableManifest: MANIFEST,
+      isModalVisible: true,
+    });
+
+    let resolveFirstAttempt!: (value: { status: 'cancelled' }) => void;
+    const firstPromise = new Promise<{ status: 'cancelled' }>((resolve) => {
+      resolveFirstAttempt = resolve;
+    });
+
+    (downloadAndVerifyUpdateApk as jest.Mock)
+      .mockImplementationOnce(() => firstPromise)
+      .mockResolvedValueOnce({
+        status: 'verified',
+        staged: {
+          filePath: '/files/updates/OmniMusic-0.2.0.apk',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 10_000_000,
+          versionCode: 2,
+        },
+      });
+
+    const firstRun = useUpdaterStore.getState().startDownloadAndVerify();
+    useUpdaterStore.getState().cancelUpdate();
+    expect(useUpdaterStore.getState().status).toBe('cancelled');
+
+    const secondRun = useUpdaterStore.getState().startDownloadAndVerify();
+    await secondRun;
+    expect(useUpdaterStore.getState().status).toBe('installReady');
+
+    resolveFirstAttempt({ status: 'cancelled' });
+    await firstRun;
+    expect(useUpdaterStore.getState().status).toBe('installReady');
   });
 });

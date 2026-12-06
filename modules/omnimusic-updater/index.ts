@@ -20,6 +20,7 @@ export interface NativeDownloadApkOptions {
   readonly expectedSizeBytes: number;
   readonly expectedSha256: string;
   readonly expectedPackageName: string;
+  readonly expectedVersionCode: number;
   readonly expectedMinVersionCode: number;
   readonly expectedSigningCertSha256: string;
   readonly allowedHosts: readonly string[];
@@ -30,6 +31,7 @@ export interface NativeInstallApkOptions {
   readonly expectedSizeBytes: number;
   readonly expectedSha256: string;
   readonly expectedPackageName: string;
+  readonly expectedVersionCode: number;
   readonly expectedMinVersionCode: number;
   readonly expectedSigningCertSha256: string;
 }

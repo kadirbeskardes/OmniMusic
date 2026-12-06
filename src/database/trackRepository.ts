@@ -4,8 +4,10 @@ import type {
   ArtistSummary,
   DatabaseInspection,
   DatabaseTableCount,
+  PlaybackMode,
   PlayHistoryTrackItem,
   Track,
+  TrackProviderId,
   TrackSortOrder,
   UpsertTrackInput,
 } from '@/types/music';
@@ -57,11 +59,36 @@ const INSPECTION_TABLES = [
   'app_settings',
 ] as const;
 
+const KNOWN_PROVIDER_IDS: ReadonlySet<TrackProviderId> = new Set([
+  'local_mediastore',
+  'local_file',
+  'youtube_official',
+  'soundcloud_official',
+  'dailymotion_official',
+  'oembed_catalog',
+  'audius_official',
+  'internet_archive',
+  'rss_audio_feed',
+  'direct_audio_url',
+]);
+
+function normalizeStoredProviderId(raw: string): TrackProviderId {
+  return KNOWN_PROVIDER_IDS.has(raw as TrackProviderId)
+    ? (raw as TrackProviderId)
+    : 'local_mediastore';
+}
+
+function normalizeStoredPlaybackMode(raw: string): PlaybackMode {
+  if (raw === 'authorized_stream' || raw === 'official_external') {
+    return raw;
+  }
+  return 'local_file';
+}
+
 export function mapTrackRow(row: TrackRow): Track {
-  const providerId = row.provider_id === 'local_file' ? 'local_file' : 'local_mediastore';
   return {
     id: row.id,
-    providerId,
+    providerId: normalizeStoredProviderId(row.provider_id),
     providerContentId: row.provider_content_id,
     title: row.title,
     artist: row.artist,
@@ -69,7 +96,7 @@ export function mapTrackRow(row: TrackRow): Track {
     durationMs: row.duration_ms,
     artworkUri: row.artwork_uri,
     localUri: row.local_uri,
-    playbackMode: 'local_file',
+    playbackMode: normalizeStoredPlaybackMode(row.playback_mode),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -94,7 +121,7 @@ export function buildTrackId(input: UpsertTrackInput): string {
   if (input.id) {
     return input.id;
   }
-  const seed = `${input.providerId}:${input.providerContentId ?? input.localUri}`;
+  const seed = `${input.providerId}:${input.providerContentId ?? input.localUri ?? input.title}`;
   return createStableId('trk', seed);
 }
 
@@ -120,10 +147,12 @@ export async function upsertTracks(
               'SELECT id FROM tracks WHERE provider_id = ? AND provider_content_id = ? LIMIT 1',
               [input.providerId, input.providerContentId],
             )
-          : await db.getFirstAsync<IdRow>(
-              'SELECT id FROM tracks WHERE provider_id = ? AND local_uri = ? LIMIT 1',
-              [input.providerId, input.localUri],
-            );
+          : input.localUri !== null
+            ? await db.getFirstAsync<IdRow>(
+                'SELECT id FROM tracks WHERE provider_id = ? AND local_uri = ? LIMIT 1',
+                [input.providerId, input.localUri],
+              )
+            : null;
 
       const trackId = existing?.id ?? buildTrackId(input);
 

@@ -42,15 +42,18 @@ export const DEBUG_STRINGS = {
   playbackInspectorEmptyTrack: 'Yok',
   playbackInspectorPlaying: 'Çalıyor',
   playbackInspectorPaused: 'Duraklatıldı',
+  providerInspectorTitle: 'Provider Inspector (Faz 5)',
+  providerInspectorRefreshButton: 'Tanılama Kayıtlarını Yenile',
+  providerInspectorClearButton: 'Kayıtları Temizle',
+  providerInspectorSimulateHttpButton: 'Güvensiz HTTP Bağlantısı Simüle Et',
+  providerInspectorSimulateSsrfButton: 'Yerel IP (SSRF) Engeli Simüle Et',
+  providerInspectorEmptyEvents: 'Henüz sağlayıcı çözümleme kaydı yok.',
+  providerInspectorEventsLabel: 'Son Çözümlemeler (Maskeli)',
   upcomingSectionTitle: 'Sonraki Fazlarda Eklenecek Tanılama Araçları',
   upcomingTools: [
     {
       title: 'Log Viewer',
       description: 'Kategori/seviye filtreli ve maskeli dışa aktarım destekli günlük izleyici.',
-    },
-    {
-      title: 'Provider Inspector',
-      description: 'Faz 5 sağlayıcı yetenekleri ve adaptör tanılama verileri.',
     },
   ],
 } as const;

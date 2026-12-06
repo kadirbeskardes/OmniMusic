@@ -13,9 +13,109 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-test-apk:
-    name: Build Test APK (OmniMusic Test)
+  security-and-pentest-gate:
+    name: Pre-Build Deep Security, Supply Chain, SBOM & Active Pentest Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main commit
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Static repository safety, full repo secret entropy, and deep SAST audit
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/security
+          python3 .github/scripts/verify_isolation.py repo-safety
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/repo-entropy-secrets.json \
+            repo-entropy-secrets
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/source-sast.json \
+            source-sast
+
+      - name: Supply-chain integrity, install-script audit, CycloneDX SBOM, npm signatures & vulnerability gate
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/lockfile-integrity.json \
+            lockfile-integrity
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/sbom-licenses.json \
+            sbom-and-licenses --sbom-out artifacts/security/sbom.cdx.json
+          npm audit signatures
+          npm audit --omit=dev --audit-level=high
+          npm audit --json > artifacts/security/npm-audit-full.json || true
+
+      - name: TypeScript strict, ESLint zero-warnings, Prettier format, and full Jest coverage
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run test:ci -- --coverage --verbose
+
+      - name: Exhaustive security, penetration, SQLi, SSRF, and deterministic fuzzing Jest pass
+        run: |
+          npx jest --ci --runInBand --verbose \
+            __tests__/securityPenetration.test.ts \
+            __tests__/manifestValidator.test.ts \
+            __tests__/updateService.test.ts \
+            __tests__/UpdateModal.test.tsx \
+            __tests__/useUpdaterStore.test.ts \
+            __tests__/providers.test.ts \
+            __tests__/databaseSqlite.test.ts \
+            __tests__/environments.test.tsx
+
+      - name: Adversarial manifest generator pentest, live attack server, APK mutation self-test & 10k fuzzer
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/manifest-adversarial.json \
+            manifest-adversarial
+          python3 .github/scripts/pentest_suite.py \
+            --report-json artifacts/security/pentest-suite.json \
+            all --iterations 10000
+
+      - name: Verify bi-directional Hermes bundle isolation (prod zero-leakage & test debug tools)
+        run: |
+          set -euo pipefail
+          npm run export:prod:android
+          python3 .github/scripts/verify_isolation.py prod-bundle 'dist-prod-check/_expo/static/js/android/*.hbc'
+          rm -rf dist-prod-check
+
+          APP_VARIANT=test npx expo export --platform android --output-dir dist-test-check
+          python3 .github/scripts/verify_isolation.py test-bundle 'dist-test-check/_expo/static/js/android/*.hbc'
+          rm -rf dist-test-check
+
+      - name: Upload pre-build security, SBOM, pentest, and coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-prebuild-security-reports-${{ github.run_number }}
+          path: |
+            artifacts/security/
+            coverage/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  build-test-apk:
+    name: Build, Binary Pentest & Publish Test APK (OmniMusic Test)
+    needs: security-and-pentest-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     permissions:
       contents: write
       pages: read
@@ -49,18 +149,8 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Install dependencies
+      - name: Install dependencies cleanly from lockfile
         run: npm ci
-
-      - name: Static security & isolation checks
-        run: python3 .github/scripts/verify_isolation.py repo-safety
-
-      - name: Run TypeScript, lint, format, and unit tests
-        run: |
-          npm run typecheck
-          npm run lint
-          npm run format:check
-          npm run test:ci
 
       - name: Resolve test build version metadata
         run: |
@@ -81,6 +171,28 @@ jobs:
 
       - name: Verify test Android configuration
         run: python3 .github/scripts/verify_android_config.py --variant test
+
+      - name: Run native Kotlin updater security JUnit suite, debug & release compile, Android Lint & manifest attack-surface audit
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/security
+          (cd android && ./gradlew \
+            :omnimusic-updater:compileDebugKotlin \
+            :omnimusic-updater:compileReleaseKotlin \
+            :omnimusic-updater:testDebugUnitTest \
+            :omnimusic-updater:lint \
+            :app:processReleaseMainManifest \
+            :app:processDebugMainManifest)
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/merged-manifest-release.json \
+            merged-manifest \
+            android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml \
+            --variant test --build-type release
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/merged-manifest-debug.json \
+            merged-manifest \
+            android/app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml \
+            --variant test --build-type debug
 
       - name: Resolve test update channel certificate and manifest URL
         id: resolve_channel
@@ -164,7 +276,7 @@ jobs:
           cd android
           ./gradlew assembleRelease
 
-      - name: Verify test APK identity, signature, update channel, and debug tools
+      - name: Deep APK binary penetration test, alignment, DEX bytecode scan & live tamper verification
         env:
           SHORT_SHA: ${{ github.sha }}
         run: |
@@ -178,6 +290,7 @@ jobs:
           BUILD_TOOLS_DIR="$(ls -1d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           AAPT2="$BUILD_TOOLS_DIR/aapt2"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
 
           BADGING="$("$AAPT2" dump badging "$APK_SOURCE")"
           echo "$BADGING" | head -n 20
@@ -193,6 +306,23 @@ jobs:
           fi
 
           python3 .github/scripts/verify_isolation.py test-apk "$APK_SOURCE"
+
+          python3 .github/scripts/security_audit.py \
+            --report-json artifacts/security/apk-pentest.json \
+            apk-pentest "$APK_SOURCE" \
+            --variant test \
+            --aapt2 "$AAPT2" \
+            --apksigner "$APKSIGNER" \
+            --zipalign "$ZIPALIGN" \
+            --expected-cert-sha256 "$TEST_CERT_SHA256"
+
+          python3 .github/scripts/pentest_suite.py \
+            --report-json artifacts/security/live-apk-tamper-pentest.json \
+            tamper-apk "$APK_SOURCE" \
+            --variant test \
+            --aapt2 "$AAPT2" \
+            --apksigner "$APKSIGNER" \
+            --expected-cert-sha256 "$TEST_CERT_SHA256"
 
           python3 - "$APK_SOURCE" "$TEST_MANIFEST_URL" "$TEST_CERT_SHA256" <<'PY'
           import sys, zipfile
@@ -266,7 +396,7 @@ jobs:
           echo "TEST_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "TEST_APK_URL=$APK_URL" >> "$GITHUB_ENV"
 
-      - name: Generate and upload test update manifest
+      - name: Generate, cryptographically verify, and upload test update manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SHORT_SHA: ${{ github.sha }}
@@ -296,6 +426,22 @@ jobs:
             --min-sdk "$MIN_SDK" \
             --release-notes-json "$NOTES_JSON" \
             --output "artifacts/updates/test/update-manifest.json"
+
+          python3 - "artifacts/updates/test/update-manifest.json" "$TEST_APK_PATH" "$TEST_ANDROID_VERSION_CODE" "$TEST_CERT_SHA256" <<'PY'
+          import hashlib, json, pathlib, sys
+          manifest_path, apk_path, expected_vc, expected_cert = sys.argv[1:5]
+          manifest = json.loads(pathlib.Path(manifest_path).read_text(encoding='utf-8'))
+          apk_bytes = pathlib.Path(apk_path).read_bytes()
+          actual_sha = hashlib.sha256(apk_bytes).hexdigest()
+          assert manifest['schemaVersion'] == 1
+          assert manifest['appId'] == 'com.omnimusic.app.dev'
+          assert manifest['versionCode'] == int(expected_vc)
+          assert manifest['apk']['url'].startswith('https://')
+          assert manifest['apk']['sizeBytes'] == len(apk_bytes)
+          assert manifest['apk']['sha256'] == actual_sha
+          assert manifest['apk']['signingCertificateSha256'] == expected_cert
+          print('TEST_MANIFEST_CRYPTO_CROSSCHECK_OK')
+          PY
 
           gh release upload "$TEST_RELEASE_TAG" "artifacts/updates/test/update-manifest.json" --clobber
 
@@ -347,13 +493,32 @@ jobs:
         with:
           path: artifacts/pages-site
 
-      - name: Upload test APK and manifest as Actions artifacts
+      - name: Publish comprehensive Test Build security & pentest summary
+        if: always()
+        run: |
+          {
+            echo "### OmniMusic Test Build Comprehensive Security & Pentest Summary"
+            echo ""
+            echo "| Security Gate | Verification Scope |"
+            echo "|---|---|"
+            echo "| Pre-Build Gate | Repo safety, full secret & entropy scan, deep multi-language SAST, lockfile SRI & install-script allowlist, CycloneDX 1.5 SBOM, license compliance, \`npm audit signatures\`, \`npm audit --omit=dev --audit-level=high\` |"
+            echo "| Active Pentest & Fuzzing | Full Jest coverage, real SQLite SQLi pentest, 16 adversarial manifest vectors, live attack server simulation, 9 hostile APK mutation self-tests, 10,000+ fuzzed inputs |"
+            echo "| Bundle Isolation | Production Hermes (zero debug leak) + Test Hermes (debug markers verified) |"
+            echo "| Native Kotlin & Manifest | Debug & Release Kotlin compile, JUnit security suite, Android Lint, Debug & Release merged manifest attack-surface & deep-link audits |"
+            echo "| Binary APK Pentest | Zip Slip, MasterKey duplicate ZIP entries, forbidden files, DEX bytecode banned-API & secret scan, 4-byte zipalign, Signature v2+, certificate pin, \`debuggable=false\`, permissions blocklist |"
+            echo "| Live APK Tamper Pentest | Bundle byte-flip, Zip Slip injection & wrong certificate pin all proved rejected against the compiled APK |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test APK, manifest, Kotlin reports, and security audit reports as Actions artifacts
         uses: actions/upload-artifact@v7
         with:
           name: omnimusic-test-apk-${{ github.run_number }}
           path: |
             ${{ env.TEST_APK_PATH }}
             artifacts/updates/test/update-manifest.json
+            artifacts/security/
+            modules/omnimusic-updater/android/build/reports/
+            modules/omnimusic-updater/android/build/test-results/
           retention-days: 14
           if-no-files-found: error
 

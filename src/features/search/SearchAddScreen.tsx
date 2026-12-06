@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
@@ -11,14 +11,41 @@ import { SortOrderBar } from '@/components/SortOrderBar';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
 import { sortTracks } from '@/database/trackRepository';
+import {
+  canSaveProviderResultToLibrary,
+  providerResultToPlayableTrack,
+} from '@/providers/catalogTrackMapper';
+import {
+  listMediaProviders,
+  resolveMediaSourceUrl,
+  searchOpenMusicCatalogs,
+} from '@/providers/providerRegistry';
+import type { OpenCatalogSearchSource, ProviderResult } from '@/providers/types';
+import { parseAndValidateHttpsUrl, redactSensitiveUrl } from '@/providers/urlSecurity';
+import { formatDurationMs } from '@/services/metadataParser';
 import { useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { Track } from '@/types/music';
 
+const OPEN_CATALOG_SOURCES: readonly OpenCatalogSearchSource[] = [
+  'all',
+  'audius_official',
+  'internet_archive',
+];
+
 export function SearchAddScreen() {
   const [query, setQuery] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [isResolvingUrl, setIsResolvingUrl] = useState(false);
+  const [resolvedSource, setResolvedSource] = useState<ProviderResult | null>(null);
+  const [externalActionError, setExternalActionError] = useState<string | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogSource, setCatalogSource] = useState<OpenCatalogSearchSource>('all');
+  const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
+  const [catalogHasSearched, setCatalogHasSearched] = useState(false);
+  const [catalogResults, setCatalogResults] = useState<readonly ProviderResult[]>([]);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
 
   const librarySortOrder = useAppShellStore((state) => state.librarySortOrder);
@@ -32,6 +59,7 @@ export function SearchAddScreen() {
   const errorMessage = useLibraryStore((state) => state.errorMessage);
   const importLocalFiles = useLibraryStore((state) => state.importLocalFiles);
   const scanDeviceLibrary = useLibraryStore((state) => state.scanDeviceLibrary);
+  const saveCatalogTracks = useLibraryStore((state) => state.saveCatalogTracks);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const clearMessages = useLibraryStore((state) => state.clearMessages);
 
@@ -55,6 +83,67 @@ export function SearchAddScreen() {
     });
     return sortTracks(matches, librarySortOrder);
   }, [librarySortOrder, normalizedQuery, tracks]);
+
+  const handleResolveSourceUrl = async () => {
+    if (isResolvingUrl) {
+      return;
+    }
+    setIsResolvingUrl(true);
+    setExternalActionError(null);
+    try {
+      const outcome = await resolveMediaSourceUrl(sourceUrl);
+      setResolvedSource(outcome);
+    } finally {
+      setIsResolvingUrl(false);
+    }
+  };
+
+  const handleSearchOpenCatalogs = async () => {
+    if (isSearchingCatalog || !catalogQuery.trim()) {
+      return;
+    }
+    setIsSearchingCatalog(true);
+    setExternalActionError(null);
+    try {
+      const response = await searchOpenMusicCatalogs(catalogQuery, catalogSource);
+      setCatalogResults(response.items);
+      setCatalogHasSearched(true);
+    } finally {
+      setIsSearchingCatalog(false);
+    }
+  };
+
+  const handleOpenOfficialUrl = async (targetUrl: string) => {
+    setExternalActionError(null);
+    try {
+      const safeUrl = parseAndValidateHttpsUrl(targetUrl).toString();
+      await Linking.openURL(safeUrl);
+    } catch {
+      setExternalActionError(STRINGS.searchAdd.openOfficialFailed);
+    }
+  };
+
+  const handlePlayAuthorizedStream = async (
+    result: ProviderResult,
+    siblingResults?: readonly ProviderResult[],
+  ) => {
+    const streamTrack = providerResultToPlayableTrack(result);
+    if (!streamTrack) {
+      return;
+    }
+    const queueTracks = siblingResults
+      ? siblingResults
+          .map(providerResultToPlayableTrack)
+          .filter((item): item is Track => item !== null)
+      : [streamTrack];
+    await playTrack(streamTrack, queueTracks.length > 0 ? queueTracks : [streamTrack]);
+  };
+
+  const resolvedSubItems = resolvedSource?.items ?? [];
+  const canSaveSingleResolved =
+    resolvedSource !== null &&
+    resolvedSubItems.length === 0 &&
+    canSaveProviderResultToLibrary(resolvedSource);
 
   return (
     <ScreenContainer title={STRINGS.searchAdd.title} subtitle={STRINGS.searchAdd.subtitle}>
@@ -156,11 +245,354 @@ export function SearchAddScreen() {
         </View>
       ) : null}
 
-      <EmptyStateCard
-        icon="link-outline"
-        title={STRINGS.searchAdd.urlPolicyTitle}
-        description={STRINGS.searchAdd.urlPolicyDescription}
-      />
+      <View style={styles.providerCard}>
+        <Text style={styles.cardTitle}>{STRINGS.searchAdd.openCatalogTitle}</Text>
+        <Text style={styles.cardDescription}>{STRINGS.searchAdd.openCatalogDescription}</Text>
+
+        <View style={styles.sourceFilterRow}>
+          {OPEN_CATALOG_SOURCES.map((sourceKey) => {
+            const label = STRINGS.searchAdd.openCatalogSources[sourceKey];
+            const selected = catalogSource === sourceKey;
+            return (
+              <Pressable
+                key={sourceKey}
+                onPress={() => setCatalogSource(sourceKey)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={STRINGS.accessibility.openCatalogSourceFilter(label)}
+                style={[styles.sourceChip, selected ? styles.sourceChipSelected : null]}
+              >
+                <Text
+                  style={[styles.sourceChipText, selected ? styles.sourceChipTextSelected : null]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={styles.urlInputRow}>
+          <TextInput
+            value={catalogQuery}
+            onChangeText={setCatalogQuery}
+            placeholder={STRINGS.searchAdd.openCatalogPlaceholder}
+            placeholderTextColor={COLORS.textMuted}
+            accessibilityLabel={STRINGS.accessibility.openCatalogSearchInput}
+            style={styles.searchInput}
+            autoCorrect={false}
+            returnKeyType="search"
+            onSubmitEditing={() => void handleSearchOpenCatalogs()}
+          />
+          {catalogQuery.length > 0 ? (
+            <Pressable
+              onPress={() => {
+                setCatalogQuery('');
+                setCatalogResults([]);
+                setCatalogHasSearched(false);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.clearSearchButton}
+              style={({ pressed }) => [styles.clearSearchButton, pressed ? styles.pressed : null]}
+            >
+              <Ionicons name="close-circle" size={20} color={COLORS.textMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <ActionButton
+          label={
+            isSearchingCatalog
+              ? STRINGS.searchAdd.openCatalogSearchingButton
+              : STRINGS.searchAdd.openCatalogSearchButton
+          }
+          icon="globe-outline"
+          variant="secondary"
+          loading={isSearchingCatalog}
+          onPress={() => void handleSearchOpenCatalogs()}
+          accessibilityLabel={STRINGS.accessibility.openCatalogSearchButton}
+        />
+
+        {catalogHasSearched && catalogResults.length === 0 ? (
+          <Text style={styles.policyNote}>{STRINGS.searchAdd.openCatalogEmpty}</Text>
+        ) : null}
+
+        {catalogResults.length > 0 ? (
+          <View style={styles.catalogList}>
+            {catalogResults.map((item, idx) => (
+              <View
+                key={`${item.providerId}-${item.providerContentId ?? idx}`}
+                style={styles.catalogItemRow}
+              >
+                <View style={styles.catalogItemMeta}>
+                  <Text style={styles.resolvedTitle} numberOfLines={1}>
+                    {item.title ?? item.providerName}
+                  </Text>
+                  <Text style={styles.resolvedSubtitle} numberOfLines={1}>
+                    {`${item.artist ?? STRINGS.common.unknownArtist} · ${item.providerName} · ${formatDurationMs(item.durationMs)}`}
+                  </Text>
+                </View>
+                <View style={styles.catalogItemActions}>
+                  <Pressable
+                    onPress={() => void handlePlayAuthorizedStream(item, catalogResults)}
+                    accessibilityRole="button"
+                    accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
+                    style={({ pressed }) => [
+                      styles.iconActionButton,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    <Ionicons name="play-circle-outline" size={22} color={COLORS.accent} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void saveCatalogTracks([item])}
+                    accessibilityRole="button"
+                    accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
+                    style={({ pressed }) => [
+                      styles.iconActionButton,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    <Ionicons name="bookmark-outline" size={20} color={COLORS.textPrimary} />
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      <View style={styles.providerCard}>
+        <Text style={styles.cardTitle}>{STRINGS.searchAdd.urlPolicyTitle}</Text>
+        <Text style={styles.cardDescription}>{STRINGS.searchAdd.urlPolicyDescription}</Text>
+
+        <View style={styles.capabilitiesRow}>
+          <Text style={styles.supportedLabel}>{STRINGS.searchAdd.supportedProvidersLabel}</Text>
+          {listMediaProviders().map((provider) => (
+            <Text key={provider.id} style={styles.capabilityChip}>
+              {provider.displayName}
+            </Text>
+          ))}
+        </View>
+
+        <View style={styles.urlInputRow}>
+          <TextInput
+            value={sourceUrl}
+            onChangeText={(value) => {
+              setSourceUrl(value);
+              if (externalActionError) {
+                setExternalActionError(null);
+              }
+            }}
+            placeholder={STRINGS.searchAdd.urlInputPlaceholder}
+            placeholderTextColor={COLORS.textMuted}
+            accessibilityLabel={STRINGS.accessibility.sourceUrlInput}
+            style={styles.searchInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="go"
+            onSubmitEditing={() => void handleResolveSourceUrl()}
+          />
+          {sourceUrl.length > 0 ? (
+            <Pressable
+              onPress={() => {
+                setSourceUrl('');
+                setResolvedSource(null);
+                setExternalActionError(null);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.clearSourceUrlButton}
+              style={({ pressed }) => [styles.clearSearchButton, pressed ? styles.pressed : null]}
+            >
+              <Ionicons name="close-circle" size={20} color={COLORS.textMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <ActionButton
+          label={
+            isResolvingUrl
+              ? STRINGS.searchAdd.resolvingUrlButton
+              : STRINGS.searchAdd.resolveUrlButton
+          }
+          icon="link-outline"
+          variant="secondary"
+          loading={isResolvingUrl}
+          onPress={() => void handleResolveSourceUrl()}
+          accessibilityLabel={STRINGS.accessibility.resolveSourceUrlButton}
+        />
+
+        {externalActionError ? (
+          <FeedbackBanner
+            tone="error"
+            message={externalActionError}
+            onDismiss={() => setExternalActionError(null)}
+          />
+        ) : null}
+
+        {resolvedSource ? (
+          <View style={styles.resolvedBox}>
+            <View style={styles.resolvedHeader}>
+              <Text style={styles.resolvedProvider}>{resolvedSource.providerName}</Text>
+              <View
+                style={[
+                  styles.modeBadge,
+                  resolvedSource.playbackMode === 'unsupported'
+                    ? styles.modeBadgeWarning
+                    : styles.modeBadgeActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.modeBadgeText,
+                    resolvedSource.playbackMode === 'unsupported'
+                      ? styles.modeBadgeTextWarning
+                      : styles.modeBadgeTextActive,
+                  ]}
+                >
+                  {STRINGS.providers.modeBadges[resolvedSource.playbackMode]}
+                </Text>
+              </View>
+            </View>
+
+            {resolvedSource.title ? (
+              <Text style={styles.resolvedTitle} numberOfLines={2}>
+                {resolvedSource.title}
+              </Text>
+            ) : null}
+            {resolvedSource.artist ? (
+              <Text style={styles.resolvedSubtitle} numberOfLines={1}>
+                {resolvedSource.artist}
+              </Text>
+            ) : null}
+            {resolvedSource.normalizedUrl ? (
+              <Text style={styles.resolvedUrl} numberOfLines={1}>
+                {redactSensitiveUrl(resolvedSource.normalizedUrl)}
+              </Text>
+            ) : null}
+            {resolvedSource.expiresAt ? (
+              <Text style={styles.resolvedUrl} numberOfLines={1}>
+                {STRINGS.providers.expiresAtLabel(resolvedSource.expiresAt)}
+              </Text>
+            ) : null}
+
+            <View style={styles.capabilitiesRow}>
+              {resolvedSource.capabilities.canPlayDirectStream ? (
+                <Text style={styles.capabilityChip}>
+                  {STRINGS.providers.capabilityLabels.directStream}
+                </Text>
+              ) : null}
+              {resolvedSource.capabilities.canUseOfficialPlayback ? (
+                <Text style={styles.capabilityChip}>
+                  {STRINGS.providers.capabilityLabels.officialPlayback}
+                </Text>
+              ) : null}
+              {!resolvedSource.capabilities.canDownloadAuthorizedMedia ? (
+                <Text style={styles.capabilityChip}>
+                  {STRINGS.providers.capabilityLabels.noDownload}
+                </Text>
+              ) : null}
+              {resolvedSource.capabilities.requiresUserAuthentication ? (
+                <Text style={styles.capabilityChip}>
+                  {STRINGS.providers.capabilityLabels.authRequired}
+                </Text>
+              ) : null}
+            </View>
+
+            <Text style={styles.policyNote}>
+              {resolvedSource.reason ?? resolvedSource.policySummary}
+            </Text>
+
+            {resolvedSubItems.length > 0 ? (
+              <View style={styles.catalogList}>
+                <Text style={styles.supportedLabel}>
+                  {STRINGS.searchAdd.feedEpisodesTitle(resolvedSubItems.length)}
+                </Text>
+                <ActionButton
+                  label={STRINGS.searchAdd.saveAllToLibraryButton(resolvedSubItems.length)}
+                  icon="bookmark-outline"
+                  variant="secondary"
+                  onPress={() => void saveCatalogTracks(resolvedSubItems)}
+                  accessibilityLabel={STRINGS.accessibility.saveAllCatalogTracksButton}
+                />
+                {resolvedSubItems.slice(0, 10).map((subItem, idx) => (
+                  <View
+                    key={`${subItem.providerId}-${subItem.providerContentId ?? idx}`}
+                    style={styles.catalogItemRow}
+                  >
+                    <View style={styles.catalogItemMeta}>
+                      <Text style={styles.resolvedTitle} numberOfLines={1}>
+                        {subItem.title ?? subItem.providerName}
+                      </Text>
+                      <Text style={styles.resolvedSubtitle} numberOfLines={1}>
+                        {`${subItem.artist ?? STRINGS.common.unknownArtist} · ${formatDurationMs(subItem.durationMs)}`}
+                      </Text>
+                    </View>
+                    <View style={styles.catalogItemActions}>
+                      <Pressable
+                        onPress={() => void handlePlayAuthorizedStream(subItem, resolvedSubItems)}
+                        accessibilityRole="button"
+                        accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
+                        style={({ pressed }) => [
+                          styles.iconActionButton,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Ionicons name="play-circle-outline" size={22} color={COLORS.accent} />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void saveCatalogTracks([subItem])}
+                        accessibilityRole="button"
+                        accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
+                        style={({ pressed }) => [
+                          styles.iconActionButton,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Ionicons name="bookmark-outline" size={20} color={COLORS.textPrimary} />
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            {resolvedSubItems.length === 0 &&
+            resolvedSource.playbackMode === 'authorized_stream' &&
+            resolvedSource.streamUrl ? (
+              <ActionButton
+                label={STRINGS.searchAdd.playStreamButton}
+                icon="play-outline"
+                onPress={() => void handlePlayAuthorizedStream(resolvedSource)}
+                accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
+              />
+            ) : null}
+
+            {canSaveSingleResolved ? (
+              <ActionButton
+                label={STRINGS.searchAdd.saveToLibraryButton}
+                icon="bookmark-outline"
+                variant="secondary"
+                onPress={() => void saveCatalogTracks([resolvedSource])}
+                accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
+              />
+            ) : null}
+
+            {resolvedSource.playbackMode === 'official_external' &&
+            resolvedSource.officialExternalUrl ? (
+              <ActionButton
+                label={STRINGS.searchAdd.openOfficialAppButton}
+                icon="open-outline"
+                onPress={() =>
+                  void handleOpenOfficialUrl(resolvedSource.officialExternalUrl as string)
+                }
+                accessibilityLabel={STRINGS.accessibility.openOfficialProviderButton}
+              />
+            ) : null}
+          </View>
+        ) : null}
+      </View>
 
       <PlaylistPickerModal
         visible={playlistModalTrack !== null}
@@ -232,5 +664,167 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.sectionTitle,
     color: COLORS.textPrimary,
     marginBottom: SPACING.sm,
+  },
+  providerCard: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.sm,
+    marginBottom: SPACING.md,
+    padding: SPACING.md,
+  },
+  sourceFilterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+  },
+  sourceChip: {
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+  },
+  sourceChipSelected: {
+    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.accent,
+  },
+  sourceChipText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  sourceChipTextSelected: {
+    color: COLORS.accent,
+  },
+  catalogList: {
+    gap: SPACING.xs,
+    marginTop: SPACING.xs,
+  },
+  catalogItemRow: {
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+  },
+  catalogItemMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  catalogItemActions: {
+    flexDirection: 'row',
+    gap: SPACING.xs,
+  },
+  iconActionButton: {
+    alignItems: 'center',
+    height: LAYOUT.minTouchTarget,
+    justifyContent: 'center',
+    width: 38,
+  },
+  urlInputRow: {
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    minHeight: LAYOUT.minTouchTarget,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
+  },
+  resolvedBox: {
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    marginTop: SPACING.xs,
+    padding: SPACING.md,
+  },
+  resolvedHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+    justifyContent: 'space-between',
+  },
+  resolvedProvider: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '700',
+  },
+  modeBadge: {
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 2,
+  },
+  modeBadgeActive: {
+    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.accent,
+  },
+  modeBadgeWarning: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.warning,
+  },
+  modeBadgeText: {
+    ...TYPOGRAPHY.caption,
+    fontWeight: '700',
+  },
+  modeBadgeTextActive: {
+    color: COLORS.accent,
+  },
+  modeBadgeTextWarning: {
+    color: COLORS.warning,
+  },
+  resolvedTitle: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    fontWeight: '600',
+  },
+  resolvedSubtitle: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  resolvedUrl: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textMuted,
+  },
+  capabilitiesRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+    marginTop: SPACING.xs,
+  },
+  supportedLabel: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+  },
+  capabilityChip: {
+    ...TYPOGRAPHY.caption,
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    color: COLORS.textSecondary,
+    overflow: 'hidden',
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 2,
+  },
+  policyNote: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginBottom: SPACING.xs,
   },
 });

@@ -1,10 +1,10 @@
-# 07 — Medya Kaynakları ve Platform Politikası
+# 07 — Medya Kaynakları ve Ortak Veri Çekme Politikası
 
 ## 1. Genel yaklaşım
 
-Tek bir `UniversalExtractor` sınıfı yazıp bütün sitelerin URL'lerini çözmeye çalışmak doğru mimari değildir. Her sağlayıcının teknik ve hukuki koşulları farklıdır. Kaynak adapter'ı, hangi yeteneklerin gerçekten desteklendiğini bildirmelidir.
+OmniMusic, farklı platformlar için erişim kontrollerini veya DRM/imza korumalarını aşan bir extractor yerine, **tüm desteklenen dağıtımcılar için ortak bir `MediaProvider` arayüzü ve standart meta veri / resmî açık API katmanı** kullanır. Her adaptör desteklediği yetenekleri (`ProviderCapabilities`) açıkça bildirir ve kullanıcı tüm kaynaklardaki parçalarını tek bir yerel SQLite kütüphanesinde, favorilerde ve çalma listelerinde düzenleyebilir.
 
-## 2. Provider interface taslağı
+## 2. Provider interface sözleşmesi
 
 ```ts
 export type ProviderCapabilities = {
@@ -23,67 +23,65 @@ export interface MediaProvider {
 }
 ```
 
-`ProviderResult` şunları içerebilir:
+`ProviderResult` alanları:
 - `providerId`
-- `providerContentId`
-- `title`
-- `artist`
-- `thumbnailUrl`
-- `durationMs`
-- `playbackMode`: `local`, `officialExternal`, `authorizedStream`, `unsupported`
-- `streamUrl` yalnızca izinli ve geçici akış URL'si varsa
-- `expiresAt` geçici URL için
-- `reason` desteklenmeme sebebi
+- `providerContentId` (kalıcı katalog kimliği; geçici/imzalı stream URL'si değil)
+- `title`, `artist`, `thumbnailUrl`, `durationMs`
+- `playbackMode`: `local_file`, `official_external`, `authorized_stream`, `unsupported`
+- `officialExternalUrl` (resmî uygulama/oynatıcı bağlantısı)
+- `streamUrl` (yalnızca izinli açık API veya doğrudan HTTPS ses akışı varsa; SQLite'a kaydedilmez)
+- `expiresAt` (imzalı/geçici URL varsa ISO-8601 UTC son geçerlilik zamanı)
+- `items` (RSS/Podcast veya çoklu parça içeren Internet Archive kayıtları için alt parça listesi)
+- `reason` (kısıt veya desteklenmeme açıklaması)
 
-## 3. YouTube
+## 3. Ortak veri çekme ve oynatma katmanları
 
-YouTube API/oynatıcı politikaları indirme, ses/video ayrıştırma, önbelleğe alma ve arka planda oynatma gibi davranışlara kısıtlamalar getirir. Bu nedenle:
-- YouTube URL'sinden audio-only stream çıkarıp RNTP ile arka planda oynatma özelliği geliştirilmemeli.
-- YouTube içeriğini MP3'e dönüştürme/indirme özelliği sunulmamalı.
-- Uygun resmi YouTube Player/uygulama akışına yönlendirme değerlendirilebilir.
-- Resmi API koşulları ve marka yönergeleri güncel olarak kontrol edilmelidir.
+1. **Ortak oEmbed / OpenGraph Meta Veri Çekimi ve Kütüphane Kaydı (`youtube_official`, `soundcloud_official`, `dailymotion_official`, `oembed_catalog`):**
+   - YouTube, SoundCloud, Dailymotion ve standart `oEmbed` / `OpenGraph` destekleyen diğer tüm HTTPS medya bağlantılarından başlık, sanatçı, kapak görseli ve kanonik bağlantı tek ortak akışla çekilir.
+   - Çekilen kayıtlar yerel SQLite kütüphanesine, favorilere ve çalma listelerine `official_external` olarak kaydedilebilir.
+   - Ses ayrıştırma, izinsiz indirme, imza kırma veya arka plan oynatma kısıtını aşma yapılmaz; parça açıldığında sağlayıcının resmî uygulaması/oynatıcısı doğrulanan HTTPS bağlantıyla başlatılır.
+2. **Resmî Açık Müzik API'leri ve Native Arka Plan Oynatma (`audius_official`, `internet_archive`, `rss_audio_feed`, `direct_audio_url`):**
+   - **Audius Resmî REST API (`api.audius.co/v1`):** Hesap veya backend gerektirmeden canlı parça araması, URL çözümleme, kütüphaneye kayıt ve native arka plan/kilit ekranı oynatma (`authorized_stream`).
+   - **Internet Archive Resmî JSON API (`archive.org`):** Açık lisanslı/kamu malı ses kayıtlarında canlı arama, parça listeleme, kütüphaneye kayıt ve native oynatma (`authorized_stream`).
+   - **RSS / Podcast Ses Beslemeleri (`rss_audio_feed`):** Standart herkese açık XML `<enclosure type="audio/...">` akışlarını çözümleme, bölümleri oynatma ve hassas/süreli query parametresi içermeyen bölümleri kütüphaneye kaydetme.
+   - **İzinli Doğrudan HTTPS Ses URL (`direct_audio_url`):** Geçici oturumda oynatma; `Expires` / AWS SigV4 `X-Amz-Expires` süre dolumu kontrolü (`URL_EXPIRED`); geçici URL veritabanına yazılmaz.
 
-## 4. SoundCloud ve diğer sağlayıcılar
+## 4. Yerel medya
 
-- Resmi API erişimi ve uygulama kullanım şartları kontrol edilmeden entegrasyon yapılmaz.
-- API'nin izin verdiği oynatma biçimi dışında dosya indirme veya saklama yapılmaz.
-- Dailymotion, İzlesene ve diğer siteler için ayrı ayrı resmi API/SDK veya izinli embed yaklaşımı araştırılır.
-- Kaynak teknik olarak çözülebiliyor olması, kullanımın izinli olduğu anlamına gelmez.
+Uygulamanın birincil ve tamamen çevrimdışı çalışan kaynağı:
+- Kullanıcının cihazındaki ses dosyaları (Android MediaStore).
+- Kullanıcının dosya seçiciyle açıkça içe aktardığı ses dosyaları.
 
-## 5. Yerel medya
+## 5. FFmpeg ve yerel dönüştürme ilkesi
 
-MVP'nin güvenilir ana kaynağı:
-- Kullanıcının cihazındaki ses dosyaları.
-- Kullanıcının sahip olduğu veya kullanma/dönüştürme izni bulunan dosyalar.
-- Android MediaStore üzerinden erişilen dosyalar.
-- Kullanıcının dosya seçiciyle açıkça seçtiği medya.
+FFmpeg yalnızca izinli yerel medya dönüştürme senaryolarında (Faz 6) değerlendirilir. Eski `FFmpegKit` paketi eklenmez; AndroidX Media3 Transformer veya lisansı uygun güncel çözümler tercih edilir. İşlem iptal edilebilir olmalı ve orijinal dosyanın üzerine yazılmamalıdır.
 
-## 6. FFmpeg
+## 6. Hata mesajları
 
-FFmpeg yalnızca izinli yerel medya dönüştürme gibi kullanım senaryolarında değerlendirilmelidir. FFmpegKit eski paketinin emekliye ayrıldığı dikkate alınmalı; eski bağımlılık doğrudan eklenmemelidir. AndroidX Media3 Transformer veya güvenilir, güncel ve lisans koşulları uygun alternatifler değerlendirilmelidir.
-
-FFmpeg kullanılacaksa:
-- Lisans yükümlülükleri incelenmeli.
-- Uygulamaya dahil edilen codec'ler belgelenmeli.
-- Boyut ve pil kullanımı dikkate alınmalı.
-- İşlem iptal edilebilir olmalı.
-- Orijinal dosya üzerine yazılmamalı.
-
-## 7. Hata mesajları
-
-Örnek:
-- “Bu bağlantı için uygulama içi oynatma desteklenmiyor.”
-- “Bu içerik yalnızca sağlayıcının resmi oynatıcısında açılabilir.”
-- “Kaynak bu içerik için indirmeye izin vermiyor.”
+- “Bu bağlantı için uygulama içi oynatma desteklenmiyor; yalnızca izinli adaptörler kullanılabilir.”
+- “Bu içerik yalnızca sağlayıcının resmî oynatıcısında veya uygulamasında açılabilir.”
 - “Bağlantının süresi dolmuş. Lütfen tekrar deneyin.”
+- “Yerel ağ veya IP adreslerine yönlenen bağlantılar güvenlik nedeniyle reddedildi.”
 - “Dosya biçimi desteklenmiyor.”
 
-## 8. Kaynak entegrasyonu kabul kriterleri
+## 7. Kaynak entegrasyonu ve güvenlik kabul kriterleri
 
-Her yeni sağlayıcı için:
-1. Resmi doküman ve kullanım şartları incelendi.
-2. Kimlik doğrulama yöntemi tanımlandı.
-3. Oynatma ve indirme izinleri birbirinden ayrıldı.
-4. Geçici URL süresi ve header ihtiyacı belirlendi.
-5. Kullanıcı verisi/credential güvenliği değerlendirildi.
-6. Hata ve fallback davranışı test edildi.
+Her sağlayıcı adaptörü için:
+1. Yalnızca standart portlu (443) herkese açık HTTPS bağlantıları kabul edilir; HTTP, kimlik bilgili URL, IP/localhost, homograph (`xn--`) ve SSRF yönlendirmeleri reddedilir.
+2. oEmbed / API yönlendirmeleri ilgili sağlayıcı alan adına sabitlenir; `text/html` (JSON beklenen yerde) ve prototype pollution anahtarları reddedilir.
+3. Oynatma ve indirme izinleri birbirinden ayrılır; `canDownloadAuthorizedMedia` izinsiz kaynaklarda daima `false` olur.
+4. Geçici/imzalı stream URL'leri ve gizli token'lar SQLite veritabanına yazılmaz ve tanılama loglarında otomatik maskelenir.
+5. Çevrimdışı ve zaman aşımı durumları uygulamayı çökertmeden güvenli fallback ile yönetilir.
+
+## 8. Uygulanan adaptörler ve yetenek matrisi
+
+| Adaptör (`id`) | Meta Veri | Canlı Arama | Native Arka Plan Oynatma | Kütüphane / Liste Kaydı | İndirme | Politika ve Güvenlik Sınırı |
+|---|---|---|---|---|---|---|
+| `youtube_official` | Resmî oEmbed (`/oembed`) | Hayır | Hayır (`official_external`) | Evet (video ID referansı) | Hayır | 11 karakterlik video ID & oEmbed host sabitleme; ses ayrıştırma/indirme yok. |
+| `soundcloud_official` | Resmî oEmbed (`/oembed`) | Hayır | Hayır (`official_external`) | Evet (kanonik slug) | Hayır | Rezerve sayfalar reddedilir, oEmbed host sabitlenir; resmî oynatıcıya yönlendirir. |
+| `dailymotion_official` | Resmî oEmbed (`/services/oembed`) | Hayır | Hayır (`official_external`) | Evet (video ID referansı) | Hayır | 5-12 karakterlik video ID & oEmbed host sabitleme; resmî oynatıcıya yönlendirir. |
+| `oembed_catalog` | Standart oEmbed keşfi + OpenGraph `<meta>` | Hayır | Hayır (`official_external`) | Evet (kanonik HTTPS URL) | Hayır | Diğer tüm desteklenen HTTPS siteler için ortak meta veri çekici; stream kazıma yok. |
+| `audius_official` | Resmî REST API (`api.audius.co/v1`) | Evet | Evet (`authorized_stream`) | Evet (yalnızca track ID) | Hayır | Stream URL anlık üretilir, SQLite'a geçici URL yazılmaz; host sabitlidir. |
+| `internet_archive` | Resmî JSON API (`archive.org/metadata`) | Evet | Evet (`authorized_stream`) | Evet (`identifier/fileName`) | Hayır | Açık lisanslı/kamu malı ses dosyaları; path traversal ve host doğrulamalı. |
+| `rss_audio_feed` | Standart RSS/XML `<enclosure>` | Hayır | Evet (`authorized_stream`) | Evet (imzasız/açık URL) | Hayır | En fazla 25 bölüm; HTTP/SSRF enclosure'lar atlanır; token/süreli URL SQLite'a yazılmaz. |
+| `direct_audio_url` | Dosya adından (`parseFilenameMetadata`) | Hayır | Evet (`authorized_stream`) | Hayır (geçici oturum) | Hayır | `Expires` & AWS SigV4 süre dolumu (`URL_EXPIRED`) zorunlu; SQLite'a kaydedilmez. |

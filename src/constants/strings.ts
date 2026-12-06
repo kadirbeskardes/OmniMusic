@@ -24,6 +24,16 @@ export const STRINGS = {
     requestPermissionButton: 'Medya erişim izni ver',
     searchInput: 'Kütüphanede parça, sanatçı veya albüm ara',
     clearSearchButton: 'Arama metnini temizle',
+    sourceUrlInput: 'Kaynak URL bağlantısı girişi',
+    resolveSourceUrlButton: 'Kaynak bağlantısını incele',
+    clearSourceUrlButton: 'Kaynak URL metnini temizle',
+    saveCatalogTrackButton: 'Parçayı yerel kütüphaneye kaydet',
+    saveAllCatalogTracksButton: 'Tüm parçaları yerel kütüphaneye kaydet',
+    openCatalogSearchInput: 'Açık müzik kataloglarında ara',
+    openCatalogSearchButton: 'Açık katalog aramasını başlat',
+    openCatalogSourceFilter: (label: string) => `Katalog kaynağı: ${label}`,
+    playAuthorizedStreamButton: 'İzinli doğrudan ses akışını oynat',
+    openOfficialProviderButton: 'İçeriği resmî uygulamada aç',
     trackRow: (title: string, artist: string) => `${title}, ${artist}`,
     playPauseButton: (playing: boolean) => (playing ? 'Oynatmayı duraklat' : 'Oynatmayı başlat'),
     previousTrackButton: 'Önceki parça',
@@ -117,9 +127,127 @@ export const STRINGS = {
         : `${imported} ses dosyası kütüphaneye eklendi.`,
     importNone: 'Seçilen dosyalardan uygun bir ses dosyası içe aktarılamadı.',
     scanSuccess: (saved: number) => `Tarama tamamlandı: ${saved} yerel ses kaydı güncellendi.`,
-    urlPolicyTitle: 'Kaynak Bağlantısı Politikası',
+    urlPolicyTitle: 'Ortak Kaynak Bağlantısı İncele (HTTPS)',
     urlPolicyDescription:
-      'Her platform kendi izinli adaptörü ile Faz 5 kapsamında desteklenecektir; kullanım şartlarını aşan indirme yapılmaz.',
+      'YouTube, SoundCloud, Dailymotion, Audius, Internet Archive, RSS/Podcast, doğrudan HTTPS ses ve oEmbed/OpenGraph destekli bağlantılardan meta veri çekip kütüphanenize ekleyebilirsiniz.',
+    urlInputPlaceholder: 'https://... parça, video, podcast veya ses bağlantısı yapıştırın',
+    resolveUrlButton: 'Bağlantıyı İncele',
+    resolvingUrlButton: 'İnceleniyor...',
+    playStreamButton: 'Akışı Oynat',
+    openOfficialAppButton: 'Resmî Uygulamada Aç',
+    saveToLibraryButton: 'Kütüphaneye Kaydet',
+    saveAllToLibraryButton: (count: number) => `Tümünü Kütüphaneye Kaydet (${count})`,
+    catalogTrackSaved: (title: string) => `"${title}" kütüphaneye kaydedildi.`,
+    catalogTracksSaved: (count: number) => `${count} parça kütüphaneye kaydedildi.`,
+    feedEpisodesTitle: (count: number) => `Bulunan Parçalar / Bölümler (${count})`,
+    openOfficialFailed: 'Resmî uygulama veya tarayıcı bağlantısı açılamadı.',
+    supportedProvidersLabel: 'Desteklenen adaptörler:',
+    openCatalogTitle: 'Açık Müzik Kataloglarında Ara (Audius & Archive.org)',
+    openCatalogDescription:
+      'Resmî açık müzik API’lerinden doğrudan arama yapın; bulunan parçaları arka planda oynatın veya kütüphanenize kaydedin.',
+    openCatalogPlaceholder: 'Sanatçı, albüm veya parça ara (Audius / Internet Archive)...',
+    openCatalogSearchButton: 'Katalogda Ara',
+    openCatalogSearchingButton: 'Aranıyor...',
+    openCatalogEmpty: 'Açık kataloglarda eşleşen oynatılabilir parça bulunamadı.',
+    openCatalogSources: {
+      all: 'Tümü',
+      audius_official: 'Audius',
+      internet_archive: 'Archive.org',
+    },
+  },
+  providers: {
+    modeBadges: {
+      authorized_stream: 'İzinli Doğrudan Akış',
+      official_external: 'Resmî Oynatıcı Yönlendirmesi',
+      unsupported: 'Desteklenmiyor',
+      local_file: 'Yerel Dosya',
+    },
+    capabilityLabels: {
+      metadata: 'Meta Veri',
+      officialPlayback: 'Resmî Uygulama',
+      directStream: 'Doğrudan Akış',
+      noDownload: 'İndirme Yok',
+      authRequired: 'Resmî API İzni Gerekli',
+    },
+    expiresAtLabel: (iso: string) => `Geçerlilik sonu: ${iso.replace('T', ' ').slice(0, 16)} UTC`,
+    directAudio: {
+      name: 'İzinli Doğrudan Ses URL',
+      fallbackTitle: 'Doğrudan Ses Akışı',
+      policySummary:
+        'Yalnızca kullanıcının erişim izni bulunan herkese açık HTTPS ses akışları geçici oturumda oynatılır; dosya indirilmez ve geçici URL veritabanına kaydedilmez.',
+    },
+    youtube: {
+      name: 'YouTube (Resmî Yönlendirme)',
+      fallbackTitle: (videoId: string) => `YouTube İçeriği (${videoId})`,
+      policySummary:
+        'YouTube kullanım koşulları gereği ses ayrıştırma, indirme, önbellekleme veya arka plan oynatma yapılmaz; parça meta verisi kütüphaneye kaydedilebilir.',
+      officialRedirectReason:
+        'Bu içerik yalnızca sağlayıcının resmî YouTube oynatıcısında veya uygulamasında açılabilir.',
+      invalidVideoReason: 'Geçerli bir YouTube video bağlantısı tespit edilemedi.',
+    },
+    soundcloud: {
+      name: 'SoundCloud (Resmî Yönlendirme)',
+      policySummary:
+        'SoundCloud meta verisi oEmbed ile çekilip kütüphaneye kaydedilebilir; oynatma sağlayıcının resmî oynatıcısında yapılır.',
+      officialRedirectReason:
+        'Bu içerik yalnızca sağlayıcının resmî SoundCloud oynatıcısında veya uygulamasında açılabilir.',
+      invalidTrackReason: 'Geçerli bir SoundCloud parça bağlantısı tespit edilemedi.',
+    },
+    dailymotion: {
+      name: 'Dailymotion (Resmî Yönlendirme)',
+      fallbackTitle: (videoId: string) => `Dailymotion İçeriği (${videoId})`,
+      policySummary:
+        'Dailymotion meta verisi oEmbed ile çekilip kütüphaneye kaydedilebilir; ses ayrıştırma veya indirme yapılmaz.',
+      officialRedirectReason:
+        'Bu içerik yalnızca sağlayıcının resmî Dailymotion oynatıcısında veya uygulamasında açılabilir.',
+      invalidVideoReason: 'Geçerli bir Dailymotion video bağlantısı tespit edilemedi.',
+    },
+    audius: {
+      name: 'Audius (Resmî Açık API)',
+      policySummary:
+        'Audius resmî açık REST API’si üzerinden kamuya açık parçalar uygulama içinde arka planda oynatılabilir ve katalog kimliği kütüphaneye kaydedilebilir.',
+      invalidTrackReason: 'Audius resmî API’sinden geçerli bir parça kaydı alınamadı.',
+    },
+    internetArchive: {
+      name: 'Internet Archive (Açık Katalog)',
+      policySummary:
+        'Internet Archive açık lisanslı/kamu malı ses kayıtları resmî JSON API üzerinden doğrudan oynatılabilir ve kütüphaneye eklenebilir.',
+      invalidItemReason: 'Geçerli bir Internet Archive kayıt bağlantısı tespit edilemedi.',
+      noAudioFilesReason:
+        'Bu Internet Archive kaydında oynatılabilir herkese açık ses dosyası bulunamadı.',
+    },
+    rssAudio: {
+      name: 'RSS / Podcast Ses Akışı',
+      policySummary:
+        'Standart herkese açık RSS/Podcast beslemelerindeki HTTPS ses bölümleri uygulama içi oynatıcıda dinlenebilir ve kütüphaneye kaydedilebilir.',
+      noAudioItemsReason: 'Bu RSS/XML bağlantısında geçerli HTTPS ses bölümü bulunamadı.',
+    },
+    oembedCatalog: {
+      name: 'Ortak oEmbed / OpenGraph Katalog',
+      providerLabel: (site: string) => `${site} (oEmbed / OpenGraph)`,
+      policySummary:
+        'Standart oEmbed veya OpenGraph meta etiketleri okunarak parça bilgisi kütüphaneye eklenir; oynatma sağlayıcının resmî sayfasında açılır.',
+      officialRedirectReason: (site: string) =>
+        `Meta veri çekildi. İçerik ${site} sağlayıcısının resmî oynatıcısında veya sayfasında açılabilir.`,
+    },
+    unsupported: {
+      name: 'Desteklenmeyen Kaynak',
+      policySummary:
+        'Her medya sağlayıcısı yalnızca resmî API/SDK ve kullanım koşullarına uygun ayrı adaptörlerle desteklenir.',
+    },
+    errors: {
+      EMPTY_URL: 'Lütfen incelemek için geçerli bir HTTPS bağlantısı girin.',
+      INVALID_URL: 'Geçersiz bağlantı biçimi. Lütfen tam bir HTTPS URL yapıştırın.',
+      INSECURE_URL: 'Güvenlik nedeniyle yalnızca standart HTTPS bağlantıları kabul edilir.',
+      BLOCKED_HOST:
+        'Yerel ağ veya IP adreslerine yönlenen bağlantılar güvenlik nedeniyle reddedildi.',
+      URL_EXPIRED: 'Bağlantının süresi dolmuş. Lütfen tekrar deneyin.',
+      UNSUPPORTED_PROVIDER:
+        'Bu bağlantı için uygulama içi oynatma desteklenmiyor; yalnızca izinli adaptörler kullanılabilir.',
+      UNSUPPORTED_FORMAT: 'Dosya biçimi desteklenmiyor.',
+      METADATA_UNAVAILABLE: 'Meta veri şu anda alınamadı; resmî bağlantı yine de açılabilir.',
+      TIMEOUT_OR_OFFLINE: 'Ağ zaman aşımı veya çevrimdışı durum nedeniyle meta veri alınamadı.',
+    },
   },
   library: {
     title: 'Kütüphane',
