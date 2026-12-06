@@ -21,7 +21,7 @@ const AUDIO_EXTENSION_PRIORITY = ['.mp3', '.m4a', '.ogg', '.opus', '.flac', '.wa
 
 const ARCHIVE_CAPABILITIES: ProviderCapabilities = {
   canResolveMetadata: true,
-  canUseOfficialPlayback: true,
+  canUseOfficialPlayback: false,
   canPlayDirectStream: true,
   canDownloadAuthorizedMedia: false,
   requiresUserAuthentication: false,

@@ -1,11 +1,21 @@
 import { STRINGS } from '@/constants/strings';
-import { fetchSafeMetadataJson, parseAndValidateHttpsUrl } from '@/providers/urlSecurity';
+import {
+  defaultNativeExtractorBridge,
+  setCachedExtractedStream,
+  validateExtractedHttpsUrl,
+} from '@/providers/nativeExtractorBridge';
 import type {
   MediaProvider,
   ProviderCapabilities,
+  ProviderErrorCode,
   ProviderResolveOptions,
   ProviderResult,
 } from '@/providers/types';
+import {
+  fetchSafeMetadataJson,
+  parseAndValidateHttpsUrl,
+  sanitizeRemoteMetadataText,
+} from '@/providers/urlSecurity';
 
 const SOUNDCLOUD_ALLOWED_HOSTS = new Set([
   'soundcloud.com',
@@ -28,15 +38,14 @@ const RESERVED_ROOT_SEGMENTS = new Set([
 ]);
 
 const SAFE_SLUG_PATTERN = /^[a-zA-Z0-9._-]+$/;
-
 const SOUNDCLOUD_OEMBED_HOSTS = ['soundcloud.com', 'www.soundcloud.com'] as const;
 
 const SOUNDCLOUD_CAPABILITIES: ProviderCapabilities = {
   canResolveMetadata: true,
-  canUseOfficialPlayback: true,
-  canPlayDirectStream: false,
+  canUseOfficialPlayback: false,
+  canPlayDirectStream: true,
   canDownloadAuthorizedMedia: false,
-  requiresUserAuthentication: true,
+  requiresUserAuthentication: false,
 };
 
 function extractSoundCloudPath(parsed: URL): { user: string; track: string } | null {
@@ -62,14 +71,98 @@ function extractSoundCloudPath(parsed: URL): { user: string; track: string } | n
   return { user, track };
 }
 
-function readOptionalSafeHttpsString(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) {
-    return null;
+function mapNativeErrorCode(raw: string | null): ProviderErrorCode {
+  switch (raw) {
+    case 'EMPTY_URL':
+    case 'INVALID_URL':
+    case 'INSECURE_URL':
+    case 'BLOCKED_HOST':
+    case 'URL_EXPIRED':
+    case 'UNSUPPORTED_PROVIDER':
+    case 'METADATA_UNAVAILABLE':
+    case 'STREAM_UNAVAILABLE':
+    case 'EXTRACTOR_UNAVAILABLE':
+    case 'TIMEOUT_OR_OFFLINE':
+      return raw;
+    default:
+      return 'STREAM_UNAVAILABLE';
   }
+}
+
+export async function searchSoundCloudTracks(
+  query: string,
+  options?: ProviderResolveOptions,
+): Promise<{
+  readonly items: readonly ProviderResult[];
+  readonly errorCode: ProviderErrorCode | null;
+}> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { items: [], errorCode: null };
+  }
+
+  const bridge = options?.extractorBridge ?? defaultNativeExtractorBridge;
+  if (!bridge.isAvailable()) {
+    return { items: [], errorCode: 'EXTRACTOR_UNAVAILABLE' };
+  }
+
   try {
-    return parseAndValidateHttpsUrl(value).toString();
+    const response = await bridge.searchStreams(trimmed, 'soundcloud', 10);
+    if (!response.ok) {
+      return { items: [], errorCode: mapNativeErrorCode(response.errorCode) };
+    }
+
+    const items: ProviderResult[] = [];
+    for (const rawItem of response.items) {
+      const safeUrl = validateExtractedHttpsUrl(rawItem.url);
+      if (!safeUrl) {
+        continue;
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = parseAndValidateHttpsUrl(safeUrl);
+      } catch {
+        continue;
+      }
+      const trackPath = extractSoundCloudPath(parsedUrl);
+      if (!trackPath) {
+        continue;
+      }
+      const contentId = `${trackPath.user}/${trackPath.track}`;
+      const canonicalUrl = `https://soundcloud.com/${contentId}`;
+      const title = sanitizeRemoteMetadataText(rawItem.title);
+      if (!title) {
+        continue;
+      }
+
+      items.push({
+        ok: true,
+        providerId: 'soundcloud_official',
+        providerName: STRINGS.providers.soundcloud.name,
+        providerContentId: contentId,
+        normalizedUrl: canonicalUrl,
+        title,
+        artist: rawItem.artist ? sanitizeRemoteMetadataText(rawItem.artist) : trackPath.user,
+        thumbnailUrl: validateExtractedHttpsUrl(rawItem.thumbnailUrl),
+        durationMs:
+          typeof rawItem.durationMs === 'number' && rawItem.durationMs > 0
+            ? Math.round(rawItem.durationMs)
+            : null,
+        playbackMode: 'extracted_stream',
+        officialExternalUrl: null,
+        streamUrl: null,
+        expiresAt: null,
+        policySummary: STRINGS.providers.soundcloud.policySummary,
+        reason: STRINGS.providers.soundcloud.streamReadyReason,
+        errorCode: null,
+        httpStatus: 200,
+        capabilities: SOUNDCLOUD_CAPABILITIES,
+      });
+    }
+
+    return { items, errorCode: null };
   } catch {
-    return null;
+    return { items: [], errorCode: 'TIMEOUT_OR_OFFLINE' };
   }
 }
 
@@ -120,6 +213,105 @@ export const soundcloudOfficialProvider: MediaProvider = {
 
     const contentId = `${trackPath.user}/${trackPath.track}`;
     const canonicalUrl = `https://soundcloud.com/${contentId}`;
+    const bridge = options?.extractorBridge ?? defaultNativeExtractorBridge;
+
+    if (bridge.isAvailable()) {
+      try {
+        const extracted = await bridge.extractAudioStream(canonicalUrl);
+        const safeStreamUrl = validateExtractedHttpsUrl(extracted.streamUrl);
+
+        if (extracted.ok && safeStreamUrl) {
+          const title = extracted.title
+            ? sanitizeRemoteMetadataText(extracted.title)
+            : trackPath.track.replace(/[-_]+/g, ' ');
+          const artist = extracted.artist
+            ? sanitizeRemoteMetadataText(extracted.artist)
+            : trackPath.user;
+          const thumbnailUrl = validateExtractedHttpsUrl(extracted.thumbnailUrl);
+          const durationMs =
+            typeof extracted.durationMs === 'number' && extracted.durationMs > 0
+              ? Math.round(extracted.durationMs)
+              : null;
+
+          setCachedExtractedStream(
+            'soundcloud_official',
+            contentId,
+            {
+              streamUrl: safeStreamUrl,
+              expiresAt: extracted.expiresAtIso,
+              durationMs,
+              mimeType: extracted.mimeType,
+            },
+            options?.nowMs,
+          );
+
+          return {
+            ok: true,
+            providerId: 'soundcloud_official',
+            providerName: STRINGS.providers.soundcloud.name,
+            providerContentId: contentId,
+            normalizedUrl: canonicalUrl,
+            title,
+            artist,
+            thumbnailUrl,
+            durationMs,
+            playbackMode: 'extracted_stream',
+            officialExternalUrl: null,
+            streamUrl: safeStreamUrl,
+            expiresAt: extracted.expiresAtIso,
+            policySummary: STRINGS.providers.soundcloud.policySummary,
+            reason: STRINGS.providers.soundcloud.streamReadyReason,
+            errorCode: null,
+            httpStatus: 200,
+            capabilities: SOUNDCLOUD_CAPABILITIES,
+          };
+        }
+
+        return {
+          ok: false,
+          providerId: 'soundcloud_official',
+          providerName: STRINGS.providers.soundcloud.name,
+          providerContentId: contentId,
+          normalizedUrl: canonicalUrl,
+          title: extracted.title ? sanitizeRemoteMetadataText(extracted.title) : null,
+          artist: extracted.artist ? sanitizeRemoteMetadataText(extracted.artist) : null,
+          thumbnailUrl: validateExtractedHttpsUrl(extracted.thumbnailUrl),
+          durationMs: null,
+          playbackMode: 'unsupported',
+          officialExternalUrl: null,
+          streamUrl: null,
+          expiresAt: null,
+          policySummary: STRINGS.providers.soundcloud.policySummary,
+          reason: STRINGS.providers.soundcloud.streamUnavailableReason,
+          errorCode: mapNativeErrorCode(extracted.errorCode),
+          httpStatus: null,
+          capabilities: SOUNDCLOUD_CAPABILITIES,
+        };
+      } catch {
+        return {
+          ok: false,
+          providerId: 'soundcloud_official',
+          providerName: STRINGS.providers.soundcloud.name,
+          providerContentId: contentId,
+          normalizedUrl: canonicalUrl,
+          title: null,
+          artist: null,
+          thumbnailUrl: null,
+          durationMs: null,
+          playbackMode: 'unsupported',
+          officialExternalUrl: null,
+          streamUrl: null,
+          expiresAt: null,
+          policySummary: STRINGS.providers.soundcloud.policySummary,
+          reason: STRINGS.providers.soundcloud.streamUnavailableReason,
+          errorCode: 'TIMEOUT_OR_OFFLINE',
+          httpStatus: null,
+          capabilities: SOUNDCLOUD_CAPABILITIES,
+        };
+      }
+    }
+
+    // Native extractor unavailable: fetch safe oEmbed metadata only, never redirect to official app
     const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(canonicalUrl)}`;
     const metaResult = await fetchSafeMetadataJson(
       oembedUrl,
@@ -130,17 +322,19 @@ export const soundcloudOfficialProvider: MediaProvider = {
 
     const title =
       typeof metaResult.data?.title === 'string' && metaResult.data.title.trim().length > 0
-        ? metaResult.data.title.trim()
+        ? sanitizeRemoteMetadataText(metaResult.data.title)
         : trackPath.track.replace(/[-_]+/g, ' ');
     const artist =
       typeof metaResult.data?.author_name === 'string' &&
       metaResult.data.author_name.trim().length > 0
-        ? metaResult.data.author_name.trim()
+        ? sanitizeRemoteMetadataText(metaResult.data.author_name)
         : trackPath.user;
-    const thumbnailUrl = readOptionalSafeHttpsString(metaResult.data?.thumbnail_url);
+    const thumbnailUrl = validateExtractedHttpsUrl(
+      typeof metaResult.data?.thumbnail_url === 'string' ? metaResult.data.thumbnail_url : null,
+    );
 
     return {
-      ok: true,
+      ok: false,
       providerId: 'soundcloud_official',
       providerName: STRINGS.providers.soundcloud.name,
       providerContentId: contentId,
@@ -149,13 +343,13 @@ export const soundcloudOfficialProvider: MediaProvider = {
       artist,
       thumbnailUrl,
       durationMs: null,
-      playbackMode: 'official_external',
-      officialExternalUrl: canonicalUrl,
+      playbackMode: 'unsupported',
+      officialExternalUrl: null,
       streamUrl: null,
       expiresAt: null,
       policySummary: STRINGS.providers.soundcloud.policySummary,
-      reason: STRINGS.providers.soundcloud.officialRedirectReason,
-      errorCode: metaResult.ok ? null : metaResult.errorCode,
+      reason: STRINGS.providers.soundcloud.extractorUnavailableReason,
+      errorCode: metaResult.ok ? 'EXTRACTOR_UNAVAILABLE' : metaResult.errorCode,
       httpStatus: metaResult.httpStatus,
       capabilities: SOUNDCLOUD_CAPABILITIES,
     };

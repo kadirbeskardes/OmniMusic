@@ -69,15 +69,10 @@ KOTLIN_DANGEROUS_SINKS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 BANNED_PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ('banned_extractor', re.compile(r'\b(?:ytdl|youtube-dl|yt-dlp|UniversalExtractor|ffmpeg-kit)\b', re.IGNORECASE)),
-    ('banned_yt_stream', re.compile(r'googlevideo\.com|signatureCipher', re.IGNORECASE)),
+    ('banned_legacy_pkg', re.compile(r'\b(?:ffmpeg-kit|youtube-dl-exec)\b', re.IGNORECASE)),
 )
 
 BANNED_DEX_MARKERS: tuple[bytes, ...] = (
-    b'googlevideo.com',
-    b'signatureCipher',
-    b'youtube-dl',
-    b'yt-dlp',
     b'ffmpegkit',
     b'ALLOW_ALL_HOSTNAME_VERIFIER',
     b'TrustAllX509',
@@ -86,8 +81,6 @@ BANNED_DEX_MARKERS: tuple[bytes, ...] = (
 
 BANNED_NPM_PACKAGES: tuple[str, ...] = (
     'ffmpeg-kit-react-native',
-    'ytdl-core',
-    '@distube/ytdl-core',
     'youtube-dl-exec',
 )
 
@@ -251,6 +244,8 @@ def check_source_sast(report_path: str | None) -> int:
 
     ts_targets = [
         pathlib.Path('app.config.ts'),
+        pathlib.Path('modules/omnimusic-updater/index.ts'),
+        pathlib.Path('modules/omnimusic-extractor/index.ts'),
         *sorted(pathlib.Path('src').rglob('*.ts')),
         *sorted(pathlib.Path('src').rglob('*.tsx')),
         *sorted(pathlib.Path('plugins').rglob('*.js')),
@@ -327,6 +322,38 @@ def check_source_sast(report_path: str | None) -> int:
         if guard not in combined_kotlin:
             errors.append(f'Missing required Kotlin updater security guard: {guard}')
 
+    extractor_kotlin_root = pathlib.Path('modules/omnimusic-extractor/android/src/main')
+    extractor_kotlin_files = (
+        sorted(extractor_kotlin_root.rglob('*.kt')) if extractor_kotlin_root.is_dir() else []
+    )
+    if not extractor_kotlin_files:
+        errors.append('Expected Kotlin extractor source files under modules/omnimusic-extractor/android/src/main')
+
+    combined_extractor_kotlin = ''
+    for path in extractor_kotlin_files:
+        files_scanned += 1
+        text = path.read_text(encoding='utf-8', errors='ignore')
+        combined_extractor_kotlin += '\n' + text
+        rel = path.as_posix()
+        for name, pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                errors.append(f'Secret pattern ({name}) matched in {rel}')
+        for name, pattern in KOTLIN_DANGEROUS_SINKS:
+            if pattern.search(text):
+                errors.append(f'Dangerous Kotlin sink ({name}) matched in {rel}')
+        if CLEARTEXT_HTTP_PATTERN.search(text):
+            errors.append(f'Cleartext http:// URL found in Kotlin extractor module: {rel}')
+
+    required_extractor_guards = (
+        'ExtractorSecurityValidator.validateHttpsUrl',
+        'ExtractorSecurityValidator.validateResolvedAddresses',
+        'SsrfSafeDns',
+        'followSslRedirects(false)',
+    )
+    for guard in required_extractor_guards:
+        if guard not in combined_extractor_kotlin:
+            errors.append(f'Missing required Kotlin extractor security guard: {guard}')
+
     for py_script in sorted(pathlib.Path('.github/scripts').glob('*.py')):
         files_scanned += 1
         errors.extend(audit_python_script_ast(py_script))
@@ -376,7 +403,7 @@ def check_repo_entropy_secrets(report_path: str | None) -> int:
             errors.append(f'Java KeyStore (JKS) binary header detected in tracked file: {rel}')
             continue
 
-        if rel.startswith('__tests__/') or rel.startswith('modules/omnimusic-updater/android/src/test/'):
+        if rel.startswith('__tests__/') or rel.startswith('modules/omnimusic-updater/android/src/test/') or rel.startswith('modules/omnimusic-extractor/android/src/test/'):
             continue
 
         text = raw_bytes.decode('utf-8', errors='ignore')
@@ -744,9 +771,9 @@ def audit_apk_archive_structure(apk: pathlib.Path, variant: str) -> list[str]:
                 for prod_secret in PROD_ONLY_SECRETS:
                     if prod_secret.encode('utf-8') in bundle_bytes or prod_secret.encode('utf-16le') in bundle_bytes:
                         errors.append(f'Production secret name leaked into APK JS bundle: {prod_secret}')
-                for marker in (b'googlevideo.com', b'signatureCipher', b'yt-dlp', b'youtube-dl'):
+                for marker in (b'ffmpeg-kit', b'youtube-dl-exec'):
                     if marker in bundle_bytes:
-                        errors.append(f'Banned provider extractor marker ({marker.decode()}) found in APK JS bundle')
+                        errors.append(f'Banned package marker ({marker.decode()}) found in APK JS bundle')
 
             for entry in sorted(seen_names):
                 if re.fullmatch(r'classes\d*\.dex', entry):

@@ -225,14 +225,18 @@ jobs:
       - name: Verify generated Android configuration
         run: python3 .github/scripts/verify_android_config.py --variant "$APP_VARIANT"
 
-      - name: Compile Kotlin updater (debug & release), run security JUnit suite, and run Android Lint
+      - name: Compile Kotlin updater & extractor (debug & release), run security JUnit suites, and run Android Lint
         run: |
           cd android
           ./gradlew \
             :omnimusic-updater:compileDebugKotlin \
             :omnimusic-updater:compileReleaseKotlin \
             :omnimusic-updater:testDebugUnitTest \
-            :omnimusic-updater:lint
+            :omnimusic-updater:lint \
+            :omnimusic-extractor:compileDebugKotlin \
+            :omnimusic-extractor:compileReleaseKotlin \
+            :omnimusic-extractor:testDebugUnitTest \
+            :omnimusic-extractor:lint
 
       - name: Merge AndroidManifest (debug & release) and audit permissions, exported components & deep links
         run: |
@@ -280,6 +284,8 @@ jobs:
             security-reports/
             modules/omnimusic-updater/android/build/reports/
             modules/omnimusic-updater/android/build/test-results/
+            modules/omnimusic-extractor/android/build/reports/
+            modules/omnimusic-extractor/android/build/test-results/
           retention-days: 14
           if-no-files-found: ignore
 

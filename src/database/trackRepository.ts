@@ -79,8 +79,11 @@ function normalizeStoredProviderId(raw: string): TrackProviderId {
 }
 
 function normalizeStoredPlaybackMode(raw: string): PlaybackMode {
-  if (raw === 'authorized_stream' || raw === 'official_external') {
-    return raw;
+  if (raw === 'authorized_stream') {
+    return 'authorized_stream';
+  }
+  if (raw === 'extracted_stream' || raw === 'official_external') {
+    return 'extracted_stream';
   }
   return 'local_file';
 }

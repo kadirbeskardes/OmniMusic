@@ -18,10 +18,14 @@ import {
   canSaveProviderResultToLibrary,
   providerResultToPlayableTrack,
   providerResultToUpsertTrackInput,
-  resolveTrackOfficialExternalUrl,
+  resolveTrackCanonicalSourceUrl,
   resolveTrackStreamUrl,
 } from '@/providers/catalogTrackMapper';
 import { createEphemeralStreamTrack } from '@/providers/directAudioUrlProvider';
+import {
+  clearExtractedStreamCache,
+  type NativeExtractorBridge,
+} from '@/providers/nativeExtractorBridge';
 import {
   clearProviderDiagnostics,
   getRecentProviderDiagnostics,
@@ -113,10 +117,137 @@ function createNodeSqliteAdapter(nativeDb: DatabaseSync): SqlExecutor {
   };
 }
 
-describe('Phase 5 unified multi-provider adapters and open music catalogs', () => {
+function createMockNativeExtractor(
+  overrides: Partial<NativeExtractorBridge> = {},
+): NativeExtractorBridge {
+  return {
+    isAvailable: jest.fn(() => true),
+    extractAudioStream: jest.fn(async (url: string) => {
+      if (url.includes('youtube.com')) {
+        return {
+          ok: true,
+          serviceKey: 'youtube',
+          contentId: 'dQw4w9WgXcQ',
+          canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          title: 'Baris Manco - Donence',
+          artist: 'Baris Manco Official',
+          thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+          durationMs: 245_000,
+          streamUrl: 'https://rr1.example-media.net/videoplayback?itag=140&expire=1900000000',
+          mimeType: 'audio/mp4',
+          bitrateKbps: 128,
+          deliveryMethod: 'PROGRESSIVE_HTTP',
+          expiresAtIso: '2030-03-17T17:46:40.000Z',
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      if (url.includes('soundcloud.com')) {
+        return {
+          ok: true,
+          serviceKey: 'soundcloud',
+          contentId: 'demo-artist/anadolu',
+          canonicalUrl: 'https://soundcloud.com/demo-artist/anadolu',
+          title: 'Anadolu Synth',
+          artist: 'Demo Artist',
+          thumbnailUrl: 'https://i1.sndcdn.com/artworks-demo.jpg',
+          durationMs: 198_000,
+          streamUrl: 'https://cf-media.sndcdn.com/audio/anadolu.mp3',
+          mimeType: 'audio/mpeg',
+          bitrateKbps: 128,
+          deliveryMethod: 'PROGRESSIVE_HTTP',
+          expiresAtIso: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      if (url.includes('bandcamp.com')) {
+        return {
+          ok: true,
+          serviceKey: 'bandcamp',
+          contentId: 'https://indie.bandcamp.com/track/night-drive',
+          canonicalUrl: 'https://indie.bandcamp.com/track/night-drive',
+          title: 'Night Drive',
+          artist: 'Indie Band',
+          thumbnailUrl: 'https://f4.bcbits.com/img/a12345_10.jpg',
+          durationMs: 210_000,
+          streamUrl: 'https://t4.bcbits.com/stream/night-drive.mp3',
+          mimeType: 'audio/mpeg',
+          bitrateKbps: 128,
+          deliveryMethod: 'PROGRESSIVE_HTTP',
+          expiresAtIso: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      return {
+        ok: false,
+        serviceKey: null,
+        contentId: null,
+        canonicalUrl: null,
+        title: null,
+        artist: null,
+        thumbnailUrl: null,
+        durationMs: null,
+        streamUrl: null,
+        mimeType: null,
+        bitrateKbps: null,
+        deliveryMethod: null,
+        expiresAtIso: null,
+        errorCode: 'UNSUPPORTED_PROVIDER',
+        errorMessage: 'Unsupported',
+      };
+    }),
+    searchStreams: jest.fn(async (_query, serviceKey) => {
+      if (serviceKey === 'youtube') {
+        return {
+          ok: true,
+          serviceKey: 'youtube',
+          items: [
+            {
+              serviceKey: 'youtube',
+              contentId: 'dQw4w9WgXcQ',
+              url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+              title: 'Baris Manco - Donence',
+              artist: 'Baris Manco Official',
+              thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+              durationMs: 245_000,
+            },
+          ],
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      if (serviceKey === 'soundcloud') {
+        return {
+          ok: true,
+          serviceKey: 'soundcloud',
+          items: [
+            {
+              serviceKey: 'soundcloud',
+              contentId: 'demo-artist/anadolu',
+              url: 'https://soundcloud.com/demo-artist/anadolu',
+              title: 'Anadolu Synth',
+              artist: 'Demo Artist',
+              thumbnailUrl: 'https://i1.sndcdn.com/artworks-demo.jpg',
+              durationMs: 198_000,
+            },
+          ],
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      return { ok: true, serviceKey, items: [], errorCode: null, errorMessage: null };
+    }),
+    ...overrides,
+  };
+}
+
+describe('Phase 5 in-app audio extractors, multi-platform search, and native playback', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     clearProviderDiagnostics();
+    clearExtractedStreamCache();
     usePlaybackStore.getState().disposePlayback();
     usePlaybackStore.setState({
       originalQueue: [],
@@ -125,6 +256,7 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       currentTrack: null,
       isPlaying: false,
       isLoaded: false,
+      isResolvingStream: false,
       positionMs: 0,
       durationMs: 0,
       isShuffleEnabled: false,
@@ -133,7 +265,7 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
     });
   });
 
-  it('registers all 8 compliant providers with accurate non-downloading capability declarations', () => {
+  it('registers all 8 providers with direct in-app playback enabled and zero official external redirects', () => {
     const providers = listMediaProviders();
     expect(providers.map((p) => p.id)).toEqual([
       'youtube_official',
@@ -146,39 +278,35 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       'oembed_catalog',
     ]);
     for (const provider of providers) {
-      expect(provider.getCapabilities().canDownloadAuthorizedMedia).toBe(false);
+      const caps = provider.getCapabilities();
+      expect(caps.canPlayDirectStream).toBe(true);
+      expect(caps.canUseOfficialPlayback).toBe(false);
+      expect(caps.canDownloadAuthorizedMedia).toBe(false);
     }
   });
 
-  it('resolves YouTube, SoundCloud, Dailymotion, and generic oEmbed/OpenGraph pages as saveable official_external catalog entries', async () => {
-    const ytFetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      url: 'https://www.youtube.com/oembed?format=json',
-      text: async () =>
-        JSON.stringify({
-          title: 'Baris Manco - Donence',
-          author_name: 'Baris Manco Official',
-          thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
-        }),
-    })) as unknown as typeof fetch;
+  it('extracts audio streams for YouTube, SoundCloud, Dailymotion (HLS audio-only), Bandcamp, and HTML og:audio without external redirects', async () => {
+    const extractorBridge = createMockNativeExtractor();
 
+    // 1. YouTube extraction via native extractor
     const yt = await resolveMediaSourceUrl('https://youtu.be/dQw4w9WgXcQ?t=42', {
-      fetchFn: ytFetch,
+      extractorBridge,
     });
     expect(yt).toMatchObject({
       ok: true,
       providerId: 'youtube_official',
       providerContentId: 'dQw4w9WgXcQ',
-      playbackMode: 'official_external',
-      officialExternalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      streamUrl: null,
+      playbackMode: 'extracted_stream',
+      officialExternalUrl: null,
+      streamUrl: 'https://rr1.example-media.net/videoplayback?itag=140&expire=1900000000',
       title: 'Baris Manco - Donence',
       artist: 'Baris Manco Official',
+      durationMs: 245_000,
     });
     expect(canSaveProviderResultToLibrary(yt)).toBe(true);
 
-    // Redirect hijack on YouTube oEmbed must be blocked
+    // Redirect hijack on YouTube oEmbed fallback must be blocked when native extractor is unavailable
+    const unavailableBridge = createMockNativeExtractor({ isAvailable: () => false });
     const hijackedFetch = jest.fn(async () => ({
       ok: true,
       status: 200,
@@ -187,131 +315,173 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
     })) as unknown as typeof fetch;
     const hijacked = await resolveMediaSourceUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', {
       fetchFn: hijackedFetch,
+      extractorBridge: unavailableBridge,
     });
+    expect(hijacked.ok).toBe(false);
+    expect(hijacked.officialExternalUrl).toBeNull();
     expect(hijacked.title).not.toBe('Spoofed Title');
     expect(hijacked.errorCode).toBe('BLOCKED_HOST');
 
-    // SoundCloud
-    const scFetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      url: 'https://soundcloud.com/oembed?format=json',
-      text: async () =>
-        JSON.stringify({
-          title: 'Anadolu Synth',
-          author_name: 'Demo Artist',
-          thumbnail_url: 'https://i1.sndcdn.com/artworks-demo.jpg',
-        }),
-    })) as unknown as typeof fetch;
+    // 2. SoundCloud extraction via native extractor
     const sc = await resolveMediaSourceUrl('https://m.soundcloud.com/demo-artist/anadolu', {
-      fetchFn: scFetch,
+      extractorBridge,
     });
     expect(sc).toMatchObject({
       ok: true,
       providerId: 'soundcloud_official',
       providerContentId: 'demo-artist/anadolu',
-      playbackMode: 'official_external',
-      streamUrl: null,
+      playbackMode: 'extracted_stream',
+      officialExternalUrl: null,
+      streamUrl: 'https://cf-media.sndcdn.com/audio/anadolu.mp3',
+      durationMs: 198_000,
     });
+    expect(canSaveProviderResultToLibrary(sc)).toBe(true);
 
-    // Dailymotion
-    const dmFetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      url: 'https://www.dailymotion.com/services/oembed?format=json',
-      text: async () =>
-        JSON.stringify({
-          title: 'Acoustic Live Session',
-          author_name: 'Studio Channel',
-          thumbnail_url: 'https://s1.dmcdn.net/v/demo/x480',
-        }),
-    })) as unknown as typeof fetch;
-    const dm = await resolveMediaSourceUrl('https://dai.ly/x8abc12', { fetchFn: dmFetch });
-    expect(dm).toMatchObject({
-      ok: true,
-      providerId: 'dailymotion_official',
-      providerContentId: 'x8abc12',
-      playbackMode: 'official_external',
-      officialExternalUrl: 'https://www.dailymotion.com/video/x8abc12',
-      streamUrl: null,
-    });
-
-    // Generic oEmbed + OpenGraph fallback (e.g. Bandcamp / Spotify / Vimeo)
-    const ogFetch: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
+    // 3. Dailymotion pure-JS extraction: metadata JSON -> master HLS -> audio-only HLS variant
+    const dmFetch: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
       const target = String(input);
-      if (target.includes('/oembed')) {
+      if (target.includes('/player/metadata/video/x8abc12')) {
         return {
           ok: true,
           status: 200,
           url: target,
           text: async (): Promise<string> =>
             JSON.stringify({
-              title: 'Midnight Echoes',
-              author_name: 'Indie Collective',
-              provider_name: 'Vimeo',
-              thumbnail_url: 'https://i.vimeocdn.com/video/123.jpg',
+              id: 'x8abc12',
+              title: 'Acoustic Live Session',
+              duration: 215,
+              owner: { screenname: 'Studio Channel' },
+              posters: { '720': 'https://s1.dmcdn.net/v/demo/x720' },
+              qualities: {
+                auto: [
+                  {
+                    type: 'application/vnd.apple.mpegurl',
+                    url: 'https://vod.dmcdn.net/manifest/x8abc12.m3u8?auth=1900000000-abc',
+                  },
+                ],
+              },
             }),
         };
       }
-      return {
-        ok: true,
-        status: 200,
-        url: 'https://vimeo.com/123456789',
-        headers: { get: (): string => 'text/html; charset=utf-8' },
-        text: async (): Promise<string> => `
-          <html><head>
-            <link rel="alternate" type="application/json+oembed" href="https://vimeo.com/api/oembed.json?url=https%3A%2F%2Fvimeo.com%2F123456789" />
-            <meta property="og:title" content="Fallback &amp; Title" />
-            <meta property="og:site_name" content="Vimeo" />
-          </head></html>`,
-      };
+      if (target.includes('x8abc12.m3u8')) {
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          headers: { get: (): string => 'application/vnd.apple.mpegurl' },
+          text: async (): Promise<string> =>
+            [
+              '#EXTM3U',
+              '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Main",DEFAULT=YES,URI="audio/track_128k.m3u8?auth=1900000000-abc"',
+              '#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="aac"',
+              'video/480p.m3u8',
+            ].join('\n'),
+        };
+      }
+      return { ok: false, status: 404, url: target, text: async (): Promise<string> => '' };
     }) as unknown as typeof fetch;
 
-    const generic = await resolveMediaSourceUrl('https://vimeo.com/123456789?utm_source=share', {
-      fetchFn: ogFetch,
+    const dm = await resolveMediaSourceUrl('https://dai.ly/x8abc12', { fetchFn: dmFetch });
+    expect(dm).toMatchObject({
+      ok: true,
+      providerId: 'dailymotion_official',
+      providerContentId: 'x8abc12',
+      playbackMode: 'extracted_stream',
+      officialExternalUrl: null,
+      title: 'Acoustic Live Session',
+      artist: 'Studio Channel',
+      durationMs: 215_000,
+      streamUrl: 'https://vod.dmcdn.net/manifest/audio/track_128k.m3u8?auth=1900000000-abc',
+      expiresAt: '2030-03-17T17:46:40.000Z',
     });
-    expect(generic).toMatchObject({
+    expect(canSaveProviderResultToLibrary(dm)).toBe(true);
+
+    // 4. Bandcamp extraction via universal native extractor
+    const bc = await resolveMediaSourceUrl('https://indie.bandcamp.com/track/night-drive', {
+      extractorBridge,
+    });
+    expect(bc).toMatchObject({
       ok: true,
       providerId: 'oembed_catalog',
-      providerContentId: 'https://vimeo.com/123456789',
-      title: 'Midnight Echoes',
-      artist: 'Indie Collective',
-      playbackMode: 'official_external',
-      officialExternalUrl: 'https://vimeo.com/123456789',
-      streamUrl: null,
+      title: 'Night Drive',
+      artist: 'Indie Band',
+      playbackMode: 'extracted_stream',
+      streamUrl: 'https://t4.bcbits.com/stream/night-drive.mp3',
     });
 
-    // Pure OpenGraph HTML fallback without oEmbed link
-    const pureOgFetch = jest.fn(async () => ({
+    // 5. Generic HTML page with embedded <audio> / og:audio tag
+    const htmlAudioFetch = jest.fn(async () => ({
       ok: true,
       status: 200,
-      url: 'https://open.spotify.com/track/123456',
+      url: 'https://indie-radio.example.org/session/1',
       headers: { get: () => 'text/html' },
       text: async () => `
         <html><head>
-          <meta property="og:title" content="Sarı Çizmeli Mehmet Ağa" />
-          <meta property="og:site_name" content="Spotify" />
-          <meta name="music:musician" content="Barış Manço" />
-          <meta property="og:image" content="https://i.scdn.co/image/demo" />
+          <meta property="og:title" content="Midnight Acoustic" />
+          <meta property="og:site_name" content="Indie Radio" />
+          <meta property="og:audio" content="https://cdn.example.org/streams/midnight.mp3" />
         </head></html>`,
     })) as unknown as typeof fetch;
 
-    const spotifyOg = await resolveMediaSourceUrl('https://open.spotify.com/track/123456', {
-      fetchFn: pureOgFetch,
+    const htmlAudio = await resolveMediaSourceUrl('https://indie-radio.example.org/session/1', {
+      fetchFn: htmlAudioFetch,
+      extractorBridge: unavailableBridge,
     });
-    expect(spotifyOg).toMatchObject({
+    expect(htmlAudio).toMatchObject({
       ok: true,
       providerId: 'oembed_catalog',
-      title: 'Sarı Çizmeli Mehmet Ağa',
-      artist: 'Barış Manço',
-      playbackMode: 'official_external',
+      title: 'Midnight Acoustic',
+      playbackMode: 'extracted_stream',
+      officialExternalUrl: null,
+      streamUrl: 'https://cdn.example.org/streams/midnight.mp3',
     });
-    expect(canSaveProviderResultToLibrary(spotifyOg)).toBe(true);
+
+    // 6. Page without any extractable audio returns STREAM_UNAVAILABLE (never official_external)
+    const noAudioFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://blog.example.org/article',
+      headers: { get: () => 'text/html' },
+      text: async () =>
+        '<html><head><title>Plain Text Article</title></head><body>Hi</body></html>',
+    })) as unknown as typeof fetch;
+
+    const noAudio = await resolveMediaSourceUrl('https://blog.example.org/article', {
+      fetchFn: noAudioFetch,
+      extractorBridge: unavailableBridge,
+    });
+    expect(noAudio).toMatchObject({
+      ok: false,
+      playbackMode: 'unsupported',
+      officialExternalUrl: null,
+      streamUrl: null,
+      errorCode: 'STREAM_UNAVAILABLE',
+    });
   });
 
-  it('resolves and searches official open APIs (Audius & Internet Archive) and parses RSS audio feeds', async () => {
-    const openApiFetch: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
+  it('searches across YouTube, Dailymotion, SoundCloud, Audius, and Internet Archive and parses RSS feeds', async () => {
+    const extractorBridge = createMockNativeExtractor();
+    const multiFetch: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
       const target = String(input);
+      if (target.startsWith('https://api.dailymotion.com/videos')) {
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          text: async (): Promise<string> =>
+            JSON.stringify({
+              list: [
+                {
+                  id: 'x8abc12',
+                  title: 'Dailymotion Jazz Live',
+                  'owner.screenname': 'Jazz Club',
+                  duration: 200,
+                  thumbnail_480_url: 'https://s1.dmcdn.net/v/jazz/x480',
+                },
+              ],
+            }),
+        };
+      }
       if (target.startsWith('https://api.audius.co/v1/tracks/search')) {
         return {
           ok: true,
@@ -330,24 +500,6 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
                   artwork: { '480x480': 'https://creatornode.audius.co/art.jpg' },
                 },
               ],
-            }),
-        };
-      }
-      if (target.startsWith('https://api.audius.co/v1/resolve')) {
-        return {
-          ok: true,
-          status: 200,
-          url: target,
-          text: async (): Promise<string> =>
-            JSON.stringify({
-              data: {
-                id: 'X9Ab2',
-                title: 'Direct Audius Track',
-                duration: 210,
-                is_streamable: true,
-                permalink: '/demo/direct-audius-track',
-                user: { name: 'Demo Producer' },
-              },
             }),
         };
       }
@@ -412,67 +564,51 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       return { ok: false, status: 404, url: target, text: async (): Promise<string> => '' };
     }) as unknown as typeof fetch;
 
-    // 1. Unified open catalog search across Audius + Internet Archive
-    const searchRes = await searchOpenMusicCatalogs('jazz', 'all', { fetchFn: openApiFetch });
+    const searchRes = await searchOpenMusicCatalogs('jazz', 'all', {
+      fetchFn: multiFetch,
+      extractorBridge,
+    });
     expect(searchRes.errors).toEqual([]);
-    expect(searchRes.items).toHaveLength(2);
-    expect(searchRes.items[0]).toMatchObject({
-      providerId: 'audius_official',
-      providerContentId: 'D7KyD',
-      title: 'Anatolian Lo-Fi',
-      playbackMode: 'authorized_stream',
-      durationMs: 185_000,
-      streamUrl: 'https://api.audius.co/v1/tracks/D7KyD/stream?app_name=OmniMusic',
-    });
-    expect(searchRes.items[1]).toMatchObject({
-      providerId: 'internet_archive',
-      providerContentId: 'classic-jazz-1950/track01.mp3',
-      playbackMode: 'authorized_stream',
-      durationMs: 225_000,
-      streamUrl: 'https://archive.org/download/classic-jazz-1950/track01.mp3',
-    });
-    expect(searchRes.items[1]?.items).toHaveLength(2);
+    expect(searchRes.items.map((item) => item.providerId)).toEqual([
+      'youtube_official',
+      'dailymotion_official',
+      'soundcloud_official',
+      'audius_official',
+      'internet_archive',
+    ]);
 
-    // 2. Direct Audius URL resolution
-    const audiusUrl = await resolveMediaSourceUrl('https://audius.co/demo/direct-audius-track', {
-      fetchFn: openApiFetch,
-    });
-    expect(audiusUrl).toMatchObject({
-      ok: true,
-      providerId: 'audius_official',
-      providerContentId: 'X9Ab2',
-      playbackMode: 'authorized_stream',
-      streamUrl: 'https://api.audius.co/v1/tracks/X9Ab2/stream?app_name=OmniMusic',
-    });
-
-    // 3. RSS audio feed parsing skips insecure HTTP/SSRF enclosures cleanly
     const rss = await resolveMediaSourceUrl('https://podcasts.example.org/music.rss', {
-      fetchFn: openApiFetch,
+      fetchFn: multiFetch,
     });
     expect(rss).toMatchObject({
       ok: true,
       providerId: 'rss_audio_feed',
       title: 'Indie Radio Show',
-      artist: 'Host DJ',
       playbackMode: 'authorized_stream',
     });
     expect(rss.items).toHaveLength(2);
-    expect(rss.items?.[0]).toMatchObject({
-      title: 'Episode 1 & Acoustic',
-      durationMs: 2_710_000,
-      streamUrl: 'https://cdn.example.org/episodes/ep1.mp3',
-    });
 
-    const playable = providerResultToPlayableTrack(searchRes.items[0]!);
-    expect(playable?.playbackMode).toBe('authorized_stream');
-    await usePlaybackStore.getState().playTrack(playable!, [playable!]);
-    expect(localPlaybackService.loadQueueAndPlay).toHaveBeenCalledTimes(1);
+    const playableYt = providerResultToPlayableTrack(searchRes.items[0]!);
+    expect(playableYt?.playbackMode).toBe('extracted_stream');
+    expect(playableYt?.streamUrl).toBeNull();
+    await usePlaybackStore.getState().playTrack(playableYt!, [playableYt!], { extractorBridge });
+    expect(localPlaybackService.loadQueueAndPlay).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          uri: 'https://rr1.example-media.net/videoplayback?itag=140&expire=1900000000',
+          title: 'Baris Manco - Donence',
+        }),
+      ],
+      0,
+      'off',
+    );
     expect(recordPlayHistory).not.toHaveBeenCalled();
   });
 
-  it('persists multi-provider catalog tracks in real SQLite without storing signed URLs and dispatches native vs official playback', async () => {
+  it('persists YouTube & Dailymotion tracks in SQLite without temporary stream URLs and plays them in OmniMusic player (never Linking.openURL)', async () => {
     const nativeDb = new DatabaseSync(':memory:');
-    const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValueOnce(undefined);
+    const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const extractorBridge = createMockNativeExtractor();
 
     try {
       const db = createNodeSqliteAdapter(nativeDb);
@@ -487,19 +623,19 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
         title: 'Saved YouTube Song',
         artist: 'YT Artist',
         thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
-        durationMs: null,
-        playbackMode: 'official_external',
-        officialExternalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-        streamUrl: null,
-        expiresAt: null,
+        durationMs: 245_000,
+        playbackMode: 'extracted_stream',
+        officialExternalUrl: null,
+        streamUrl: 'https://rr1.example-media.net/videoplayback?itag=140&expire=1900000000',
+        expiresAt: '2030-03-17T17:46:40.000Z',
         policySummary: '',
         reason: null,
         errorCode: null,
         httpStatus: 200,
         capabilities: {
           canResolveMetadata: true,
-          canUseOfficialPlayback: true,
-          canPlayDirectStream: false,
+          canUseOfficialPlayback: false,
+          canPlayDirectStream: true,
           canDownloadAuthorizedMedia: false,
           requiresUserAuthentication: false,
         },
@@ -525,7 +661,7 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
         httpStatus: 200,
         capabilities: {
           canResolveMetadata: true,
-          canUseOfficialPlayback: true,
+          canUseOfficialPlayback: false,
           canPlayDirectStream: true,
           canDownloadAuthorizedMedia: false,
           requiresUserAuthentication: false,
@@ -542,19 +678,20 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       const savedYt = stored.find((t) => t.providerId === 'youtube_official')!;
       const savedAudius = stored.find((t) => t.providerId === 'audius_official')!;
 
-      expect(savedYt.playbackMode).toBe('official_external');
+      // Temporary stream URL is NEVER written to SQLite
+      expect(savedYt.playbackMode).toBe('extracted_stream');
       expect(savedYt.localUri).toBeNull();
-      expect(resolveTrackOfficialExternalUrl(savedYt)).toBe(
+      expect(savedYt.streamUrl).toBeUndefined();
+      expect(resolveTrackCanonicalSourceUrl(savedYt)).toBe(
         'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       );
 
       expect(savedAudius.playbackMode).toBe('authorized_stream');
-      expect(savedAudius.localUri).toBeNull();
       expect(resolveTrackStreamUrl(savedAudius)).toBe(
         'https://api.audius.co/v1/tracks/D7KyD/stream?app_name=OmniMusic',
       );
 
-      // Saved catalog tracks work seamlessly with Favorites and Playlists
+      // Works seamlessly with Favorites and Playlists
       await toggleFavoriteTrack(db, savedYt.id);
       const playlist = await createPlaylist(db, 'Karışık Katalog', null);
       await addTrackToPlaylist(db, playlist.id, savedYt.id);
@@ -562,20 +699,31 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       const plTracks = await getPlaylistTracks(db, playlist.id);
       expect(plTracks.map((t) => t.id)).toEqual([savedYt.id, savedAudius.id]);
 
-      // Tapping saved official_external track opens canonical HTTPS URL via Linking.openURL
-      await usePlaybackStore.getState().playTrack(savedYt, plTracks);
-      expect(openUrlSpy).toHaveBeenCalledWith('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-
-      // Tapping saved Audius track resolves on-demand stream URL and plays natively in background
-      await usePlaybackStore.getState().playTrack(savedAudius, plTracks);
+      // Tapping saved YouTube track extracts fresh audio stream and plays inside OmniMusic player!
+      await usePlaybackStore.getState().playTrack(savedYt, plTracks, { extractorBridge });
+      expect(openUrlSpy).not.toHaveBeenCalled();
       expect(localPlaybackService.loadQueueAndPlay).toHaveBeenCalledWith(
         [
+          expect.objectContaining({
+            uri: 'https://rr1.example-media.net/videoplayback?itag=140&expire=1900000000',
+            title: 'Saved YouTube Song',
+          }),
+        ],
+        0,
+        'off',
+      );
+
+      // Tapping saved Audius track also plays natively in OmniMusic player
+      await usePlaybackStore.getState().playTrack(savedAudius, plTracks, { extractorBridge });
+      expect(openUrlSpy).not.toHaveBeenCalled();
+      expect(localPlaybackService.loadQueueAndPlay).toHaveBeenLastCalledWith(
+        expect.arrayContaining([
           expect.objectContaining({
             uri: 'https://api.audius.co/v1/tracks/D7KyD/stream?app_name=OmniMusic',
             title: 'Saved Audius Track',
           }),
-        ],
-        0,
+        ]),
+        expect.any(Number),
         'off',
       );
     } finally {
@@ -602,7 +750,6 @@ describe('Phase 5 unified multi-provider adapters and open music catalogs', () =
       artist: 'Artist Name',
       expiresAt: '2026-12-06T14:00:00.000Z',
     });
-    // Direct audio URLs are ephemeral and never persisted to SQLite
     expect(canSaveProviderResultToLibrary(resolved)).toBe(false);
 
     const events = getRecentProviderDiagnostics();

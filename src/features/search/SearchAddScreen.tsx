@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useMemo, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
@@ -11,6 +13,7 @@ import { SortOrderBar } from '@/components/SortOrderBar';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
 import { sortTracks } from '@/database/trackRepository';
+import type { RootStackParamList } from '@/navigation/types';
 import {
   canSaveProviderResultToLibrary,
   providerResultToPlayableTrack,
@@ -21,7 +24,7 @@ import {
   searchOpenMusicCatalogs,
 } from '@/providers/providerRegistry';
 import type { OpenCatalogSearchSource, ProviderResult } from '@/providers/types';
-import { parseAndValidateHttpsUrl, redactSensitiveUrl } from '@/providers/urlSecurity';
+import { redactSensitiveUrl } from '@/providers/urlSecurity';
 import { formatDurationMs } from '@/services/metadataParser';
 import { useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -31,16 +34,20 @@ import type { Track } from '@/types/music';
 
 const OPEN_CATALOG_SOURCES: readonly OpenCatalogSearchSource[] = [
   'all',
+  'youtube_official',
+  'dailymotion_official',
+  'soundcloud_official',
   'audius_official',
   'internet_archive',
 ];
 
 export function SearchAddScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [query, setQuery] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
   const [isResolvingUrl, setIsResolvingUrl] = useState(false);
   const [resolvedSource, setResolvedSource] = useState<ProviderResult | null>(null);
-  const [externalActionError, setExternalActionError] = useState<string | null>(null);
+  const [streamActionError, setStreamActionError] = useState<string | null>(null);
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogSource, setCatalogSource] = useState<OpenCatalogSearchSource>('all');
   const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
@@ -89,7 +96,7 @@ export function SearchAddScreen() {
       return;
     }
     setIsResolvingUrl(true);
-    setExternalActionError(null);
+    setStreamActionError(null);
     try {
       const outcome = await resolveMediaSourceUrl(sourceUrl);
       setResolvedSource(outcome);
@@ -103,32 +110,30 @@ export function SearchAddScreen() {
       return;
     }
     setIsSearchingCatalog(true);
-    setExternalActionError(null);
+    setStreamActionError(null);
     try {
       const response = await searchOpenMusicCatalogs(catalogQuery, catalogSource);
       setCatalogResults(response.items);
       setCatalogHasSearched(true);
+      if (response.items.length === 0 && response.errors.length > 0) {
+        const firstErr = response.errors[0];
+        if (firstErr) {
+          setStreamActionError(STRINGS.providers.errors[firstErr]);
+        }
+      }
     } finally {
       setIsSearchingCatalog(false);
     }
   };
 
-  const handleOpenOfficialUrl = async (targetUrl: string) => {
-    setExternalActionError(null);
-    try {
-      const safeUrl = parseAndValidateHttpsUrl(targetUrl).toString();
-      await Linking.openURL(safeUrl);
-    } catch {
-      setExternalActionError(STRINGS.searchAdd.openOfficialFailed);
-    }
-  };
-
-  const handlePlayAuthorizedStream = async (
+  const handlePlayInAppStream = async (
     result: ProviderResult,
     siblingResults?: readonly ProviderResult[],
   ) => {
+    setStreamActionError(null);
     const streamTrack = providerResultToPlayableTrack(result);
     if (!streamTrack) {
+      setStreamActionError(STRINGS.searchAdd.streamPlayFailed);
       return;
     }
     const queueTracks = siblingResults
@@ -136,10 +141,17 @@ export function SearchAddScreen() {
           .map(providerResultToPlayableTrack)
           .filter((item): item is Track => item !== null)
       : [streamTrack];
+    navigation.navigate('Player');
     await playTrack(streamTrack, queueTracks.length > 0 ? queueTracks : [streamTrack]);
   };
 
   const resolvedSubItems = resolvedSource?.items ?? [];
+  const canPlaySingleResolved =
+    resolvedSource !== null &&
+    resolvedSubItems.length === 0 &&
+    resolvedSource.ok &&
+    (resolvedSource.playbackMode === 'authorized_stream' ||
+      resolvedSource.playbackMode === 'extracted_stream');
   const canSaveSingleResolved =
     resolvedSource !== null &&
     resolvedSubItems.length === 0 &&
@@ -334,7 +346,7 @@ export function SearchAddScreen() {
                 </View>
                 <View style={styles.catalogItemActions}>
                   <Pressable
-                    onPress={() => void handlePlayAuthorizedStream(item, catalogResults)}
+                    onPress={() => void handlePlayInAppStream(item, catalogResults)}
                     accessibilityRole="button"
                     accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
                     style={({ pressed }) => [
@@ -342,7 +354,7 @@ export function SearchAddScreen() {
                       pressed ? styles.pressed : null,
                     ]}
                   >
-                    <Ionicons name="play-circle-outline" size={22} color={COLORS.accent} />
+                    <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
                   </Pressable>
                   <Pressable
                     onPress={() => void saveCatalogTracks([item])}
@@ -380,8 +392,8 @@ export function SearchAddScreen() {
             value={sourceUrl}
             onChangeText={(value) => {
               setSourceUrl(value);
-              if (externalActionError) {
-                setExternalActionError(null);
+              if (streamActionError) {
+                setStreamActionError(null);
               }
             }}
             placeholder={STRINGS.searchAdd.urlInputPlaceholder}
@@ -399,7 +411,7 @@ export function SearchAddScreen() {
               onPress={() => {
                 setSourceUrl('');
                 setResolvedSource(null);
-                setExternalActionError(null);
+                setStreamActionError(null);
               }}
               accessibilityRole="button"
               accessibilityLabel={STRINGS.accessibility.clearSourceUrlButton}
@@ -423,11 +435,11 @@ export function SearchAddScreen() {
           accessibilityLabel={STRINGS.accessibility.resolveSourceUrlButton}
         />
 
-        {externalActionError ? (
+        {streamActionError ? (
           <FeedbackBanner
             tone="error"
-            message={externalActionError}
-            onDismiss={() => setExternalActionError(null)}
+            message={streamActionError}
+            onDismiss={() => setStreamActionError(null)}
           />
         ) : null}
 
@@ -483,19 +495,9 @@ export function SearchAddScreen() {
                   {STRINGS.providers.capabilityLabels.directStream}
                 </Text>
               ) : null}
-              {resolvedSource.capabilities.canUseOfficialPlayback ? (
-                <Text style={styles.capabilityChip}>
-                  {STRINGS.providers.capabilityLabels.officialPlayback}
-                </Text>
-              ) : null}
               {!resolvedSource.capabilities.canDownloadAuthorizedMedia ? (
                 <Text style={styles.capabilityChip}>
                   {STRINGS.providers.capabilityLabels.noDownload}
-                </Text>
-              ) : null}
-              {resolvedSource.capabilities.requiresUserAuthentication ? (
-                <Text style={styles.capabilityChip}>
-                  {STRINGS.providers.capabilityLabels.authRequired}
                 </Text>
               ) : null}
             </View>
@@ -531,7 +533,7 @@ export function SearchAddScreen() {
                     </View>
                     <View style={styles.catalogItemActions}>
                       <Pressable
-                        onPress={() => void handlePlayAuthorizedStream(subItem, resolvedSubItems)}
+                        onPress={() => void handlePlayInAppStream(subItem, resolvedSubItems)}
                         accessibilityRole="button"
                         accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
                         style={({ pressed }) => [
@@ -539,7 +541,7 @@ export function SearchAddScreen() {
                           pressed ? styles.pressed : null,
                         ]}
                       >
-                        <Ionicons name="play-circle-outline" size={22} color={COLORS.accent} />
+                        <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
                       </Pressable>
                       <Pressable
                         onPress={() => void saveCatalogTracks([subItem])}
@@ -558,13 +560,11 @@ export function SearchAddScreen() {
               </View>
             ) : null}
 
-            {resolvedSubItems.length === 0 &&
-            resolvedSource.playbackMode === 'authorized_stream' &&
-            resolvedSource.streamUrl ? (
+            {canPlaySingleResolved ? (
               <ActionButton
                 label={STRINGS.searchAdd.playStreamButton}
                 icon="play-outline"
-                onPress={() => void handlePlayAuthorizedStream(resolvedSource)}
+                onPress={() => void handlePlayInAppStream(resolvedSource)}
                 accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
               />
             ) : null}
@@ -576,18 +576,6 @@ export function SearchAddScreen() {
                 variant="secondary"
                 onPress={() => void saveCatalogTracks([resolvedSource])}
                 accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
-              />
-            ) : null}
-
-            {resolvedSource.playbackMode === 'official_external' &&
-            resolvedSource.officialExternalUrl ? (
-              <ActionButton
-                label={STRINGS.searchAdd.openOfficialAppButton}
-                icon="open-outline"
-                onPress={() =>
-                  void handleOpenOfficialUrl(resolvedSource.officialExternalUrl as string)
-                }
-                accessibilityLabel={STRINGS.accessibility.openOfficialProviderButton}
               />
             ) : null}
           </View>
@@ -804,16 +792,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: SPACING.xs,
-    marginTop: SPACING.xs,
+    marginTop: 2,
   },
   supportedLabel: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textMuted,
-    fontWeight: '600',
   },
   capabilityChip: {
     ...TYPOGRAPHY.caption,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.surfaceElevated,
     borderColor: COLORS.border,
     borderRadius: RADII.pill,
     borderWidth: 1,
@@ -825,6 +812,6 @@ const styles = StyleSheet.create({
   policyNote: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
-    marginBottom: SPACING.xs,
+    marginTop: 2,
   },
 });

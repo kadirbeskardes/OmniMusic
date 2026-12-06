@@ -1,11 +1,21 @@
 import { STRINGS } from '@/constants/strings';
-import { fetchSafeMetadataJson, parseAndValidateHttpsUrl } from '@/providers/urlSecurity';
+import {
+  defaultNativeExtractorBridge,
+  setCachedExtractedStream,
+  validateExtractedHttpsUrl,
+} from '@/providers/nativeExtractorBridge';
 import type {
   MediaProvider,
   ProviderCapabilities,
+  ProviderErrorCode,
   ProviderResolveOptions,
   ProviderResult,
 } from '@/providers/types';
+import {
+  fetchSafeMetadataJson,
+  parseAndValidateHttpsUrl,
+  sanitizeRemoteMetadataText,
+} from '@/providers/urlSecurity';
 
 const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 
@@ -21,13 +31,13 @@ const YOUTUBE_OEMBED_HOSTS = ['www.youtube.com', 'youtube.com'] as const;
 
 const YOUTUBE_CAPABILITIES: ProviderCapabilities = {
   canResolveMetadata: true,
-  canUseOfficialPlayback: true,
-  canPlayDirectStream: false,
+  canUseOfficialPlayback: false,
+  canPlayDirectStream: true,
   canDownloadAuthorizedMedia: false,
   requiresUserAuthentication: false,
 };
 
-function extractYouTubeVideoId(parsed: URL): string | null {
+export function extractYouTubeVideoId(parsed: URL): string | null {
   const host = parsed.hostname.toLowerCase();
   if (!YOUTUBE_ALLOWED_HOSTS.has(host)) {
     return null;
@@ -52,14 +62,101 @@ function extractYouTubeVideoId(parsed: URL): string | null {
   return candidate && YOUTUBE_VIDEO_ID_PATTERN.test(candidate) ? candidate : null;
 }
 
-function readOptionalSafeHttpsString(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) {
-    return null;
+function mapNativeErrorCode(raw: string | null): ProviderErrorCode {
+  switch (raw) {
+    case 'EMPTY_URL':
+    case 'INVALID_URL':
+    case 'INSECURE_URL':
+    case 'BLOCKED_HOST':
+    case 'URL_EXPIRED':
+    case 'UNSUPPORTED_PROVIDER':
+    case 'METADATA_UNAVAILABLE':
+    case 'STREAM_UNAVAILABLE':
+    case 'EXTRACTOR_UNAVAILABLE':
+    case 'TIMEOUT_OR_OFFLINE':
+      return raw;
+    default:
+      return 'STREAM_UNAVAILABLE';
   }
+}
+
+export async function searchYouTubeTracks(
+  query: string,
+  options?: ProviderResolveOptions,
+): Promise<{
+  readonly items: readonly ProviderResult[];
+  readonly errorCode: ProviderErrorCode | null;
+}> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { items: [], errorCode: null };
+  }
+
+  const bridge = options?.extractorBridge ?? defaultNativeExtractorBridge;
+  if (!bridge.isAvailable()) {
+    return { items: [], errorCode: 'EXTRACTOR_UNAVAILABLE' };
+  }
+
   try {
-    return parseAndValidateHttpsUrl(value).toString();
+    const response = await bridge.searchStreams(trimmed, 'youtube', 10);
+    if (!response.ok) {
+      return { items: [], errorCode: mapNativeErrorCode(response.errorCode) };
+    }
+
+    const items: ProviderResult[] = [];
+    for (const rawItem of response.items) {
+      const safeUrl = validateExtractedHttpsUrl(rawItem.url);
+      if (!safeUrl) {
+        continue;
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = parseAndValidateHttpsUrl(safeUrl);
+      } catch {
+        continue;
+      }
+      const videoId =
+        rawItem.contentId && YOUTUBE_VIDEO_ID_PATTERN.test(rawItem.contentId)
+          ? rawItem.contentId
+          : extractYouTubeVideoId(parsedUrl);
+      if (!videoId) {
+        continue;
+      }
+
+      const canonicalWatchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      const title = sanitizeRemoteMetadataText(rawItem.title);
+      if (!title) {
+        continue;
+      }
+
+      items.push({
+        ok: true,
+        providerId: 'youtube_official',
+        providerName: STRINGS.providers.youtube.name,
+        providerContentId: videoId,
+        normalizedUrl: canonicalWatchUrl,
+        title,
+        artist: rawItem.artist ? sanitizeRemoteMetadataText(rawItem.artist) : null,
+        thumbnailUrl: validateExtractedHttpsUrl(rawItem.thumbnailUrl),
+        durationMs:
+          typeof rawItem.durationMs === 'number' && rawItem.durationMs > 0
+            ? Math.round(rawItem.durationMs)
+            : null,
+        playbackMode: 'extracted_stream',
+        officialExternalUrl: null,
+        streamUrl: null,
+        expiresAt: null,
+        policySummary: STRINGS.providers.youtube.policySummary,
+        reason: STRINGS.providers.youtube.streamReadyReason,
+        errorCode: null,
+        httpStatus: 200,
+        capabilities: YOUTUBE_CAPABILITIES,
+      });
+    }
+
+    return { items, errorCode: null };
   } catch {
-    return null;
+    return { items: [], errorCode: 'TIMEOUT_OR_OFFLINE' };
   }
 }
 
@@ -108,12 +205,105 @@ export const youtubeOfficialProvider: MediaProvider = {
       };
     }
 
-    const isMusicHost = parsed.hostname.toLowerCase() === 'music.youtube.com';
     const canonicalWatchUrl = `https://www.youtube.com/watch?v=${videoId}`;
-    const officialExternalUrl = isMusicHost
-      ? `https://music.youtube.com/watch?v=${videoId}`
-      : canonicalWatchUrl;
+    const bridge = options?.extractorBridge ?? defaultNativeExtractorBridge;
 
+    if (bridge.isAvailable()) {
+      try {
+        const extracted = await bridge.extractAudioStream(canonicalWatchUrl);
+        const safeStreamUrl = validateExtractedHttpsUrl(extracted.streamUrl);
+
+        if (extracted.ok && safeStreamUrl) {
+          const title = extracted.title
+            ? sanitizeRemoteMetadataText(extracted.title)
+            : STRINGS.providers.youtube.fallbackTitle(videoId);
+          const artist = extracted.artist ? sanitizeRemoteMetadataText(extracted.artist) : null;
+          const thumbnailUrl = validateExtractedHttpsUrl(extracted.thumbnailUrl);
+          const durationMs =
+            typeof extracted.durationMs === 'number' && extracted.durationMs > 0
+              ? Math.round(extracted.durationMs)
+              : null;
+
+          setCachedExtractedStream(
+            'youtube_official',
+            videoId,
+            {
+              streamUrl: safeStreamUrl,
+              expiresAt: extracted.expiresAtIso,
+              durationMs,
+              mimeType: extracted.mimeType,
+            },
+            options?.nowMs,
+          );
+
+          return {
+            ok: true,
+            providerId: 'youtube_official',
+            providerName: STRINGS.providers.youtube.name,
+            providerContentId: videoId,
+            normalizedUrl: canonicalWatchUrl,
+            title,
+            artist,
+            thumbnailUrl,
+            durationMs,
+            playbackMode: 'extracted_stream',
+            officialExternalUrl: null,
+            streamUrl: safeStreamUrl,
+            expiresAt: extracted.expiresAtIso,
+            policySummary: STRINGS.providers.youtube.policySummary,
+            reason: STRINGS.providers.youtube.streamReadyReason,
+            errorCode: null,
+            httpStatus: 200,
+            capabilities: YOUTUBE_CAPABILITIES,
+          };
+        }
+
+        const nativeErr = mapNativeErrorCode(extracted.errorCode);
+        return {
+          ok: false,
+          providerId: 'youtube_official',
+          providerName: STRINGS.providers.youtube.name,
+          providerContentId: videoId,
+          normalizedUrl: canonicalWatchUrl,
+          title: extracted.title ? sanitizeRemoteMetadataText(extracted.title) : null,
+          artist: extracted.artist ? sanitizeRemoteMetadataText(extracted.artist) : null,
+          thumbnailUrl: validateExtractedHttpsUrl(extracted.thumbnailUrl),
+          durationMs: null,
+          playbackMode: 'unsupported',
+          officialExternalUrl: null,
+          streamUrl: null,
+          expiresAt: null,
+          policySummary: STRINGS.providers.youtube.policySummary,
+          reason: STRINGS.providers.youtube.streamUnavailableReason,
+          errorCode: nativeErr,
+          httpStatus: null,
+          capabilities: YOUTUBE_CAPABILITIES,
+        };
+      } catch {
+        return {
+          ok: false,
+          providerId: 'youtube_official',
+          providerName: STRINGS.providers.youtube.name,
+          providerContentId: videoId,
+          normalizedUrl: canonicalWatchUrl,
+          title: null,
+          artist: null,
+          thumbnailUrl: null,
+          durationMs: null,
+          playbackMode: 'unsupported',
+          officialExternalUrl: null,
+          streamUrl: null,
+          expiresAt: null,
+          policySummary: STRINGS.providers.youtube.policySummary,
+          reason: STRINGS.providers.youtube.streamUnavailableReason,
+          errorCode: 'TIMEOUT_OR_OFFLINE',
+          httpStatus: null,
+          capabilities: YOUTUBE_CAPABILITIES,
+        };
+      }
+    }
+
+    // Native extractor unavailable (e.g. non-Android runtime): fetch safe oEmbed metadata only, never open official app
     const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalWatchUrl)}&format=json`;
     const metaResult = await fetchSafeMetadataJson(
       oembedUrl,
@@ -124,32 +314,34 @@ export const youtubeOfficialProvider: MediaProvider = {
 
     const title =
       typeof metaResult.data?.title === 'string' && metaResult.data.title.trim().length > 0
-        ? metaResult.data.title.trim()
+        ? sanitizeRemoteMetadataText(metaResult.data.title)
         : STRINGS.providers.youtube.fallbackTitle(videoId);
     const artist =
       typeof metaResult.data?.author_name === 'string' &&
       metaResult.data.author_name.trim().length > 0
-        ? metaResult.data.author_name.trim()
+        ? sanitizeRemoteMetadataText(metaResult.data.author_name)
         : null;
-    const thumbnailUrl = readOptionalSafeHttpsString(metaResult.data?.thumbnail_url);
+    const thumbnailUrl = validateExtractedHttpsUrl(
+      typeof metaResult.data?.thumbnail_url === 'string' ? metaResult.data.thumbnail_url : null,
+    );
 
     return {
-      ok: true,
+      ok: false,
       providerId: 'youtube_official',
       providerName: STRINGS.providers.youtube.name,
       providerContentId: videoId,
-      normalizedUrl: officialExternalUrl,
+      normalizedUrl: canonicalWatchUrl,
       title,
       artist,
       thumbnailUrl,
       durationMs: null,
-      playbackMode: 'official_external',
-      officialExternalUrl,
+      playbackMode: 'unsupported',
+      officialExternalUrl: null,
       streamUrl: null,
       expiresAt: null,
       policySummary: STRINGS.providers.youtube.policySummary,
-      reason: STRINGS.providers.youtube.officialRedirectReason,
-      errorCode: metaResult.ok ? null : metaResult.errorCode,
+      reason: STRINGS.providers.youtube.extractorUnavailableReason,
+      errorCode: metaResult.ok ? 'EXTRACTOR_UNAVAILABLE' : metaResult.errorCode,
       httpStatus: metaResult.httpStatus,
       capabilities: YOUTUBE_CAPABILITIES,
     };

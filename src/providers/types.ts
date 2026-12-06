@@ -1,3 +1,5 @@
+import type { NativeExtractorBridge } from '@/providers/nativeExtractorBridge';
+
 export type MediaProviderId =
   | 'youtube_official'
   | 'soundcloud_official'
@@ -10,7 +12,7 @@ export type MediaProviderId =
   | 'unsupported';
 
 export type ProviderPlaybackMode =
-  'local_file' | 'official_external' | 'authorized_stream' | 'unsupported';
+  'local_file' | 'authorized_stream' | 'extracted_stream' | 'unsupported';
 
 export type ProviderErrorCode =
   | 'EMPTY_URL'
@@ -20,6 +22,8 @@ export type ProviderErrorCode =
   | 'URL_EXPIRED'
   | 'UNSUPPORTED_PROVIDER'
   | 'METADATA_UNAVAILABLE'
+  | 'STREAM_UNAVAILABLE'
+  | 'EXTRACTOR_UNAVAILABLE'
   | 'TIMEOUT_OR_OFFLINE';
 
 export interface ProviderCapabilities {
@@ -34,6 +38,7 @@ export interface ProviderResolveOptions {
   readonly fetchFn?: typeof fetch;
   readonly timeoutMs?: number;
   readonly nowMs?: number;
+  readonly extractorBridge?: NativeExtractorBridge;
 }
 
 export interface ProviderResult {
@@ -61,7 +66,13 @@ export interface ProviderResult {
   readonly items?: readonly ProviderResult[];
 }
 
-export type OpenCatalogSearchSource = 'all' | 'audius_official' | 'internet_archive';
+export type OpenCatalogSearchSource =
+  | 'all'
+  | 'youtube_official'
+  | 'dailymotion_official'
+  | 'soundcloud_official'
+  | 'audius_official'
+  | 'internet_archive';
 
 export interface OpenCatalogSearchResponse {
   readonly query: string;

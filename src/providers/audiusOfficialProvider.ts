@@ -19,7 +19,7 @@ const AUDIUS_TRACK_ID_PATTERN = /^[a-zA-Z0-9_-]{3,32}$/;
 
 const AUDIUS_CAPABILITIES: ProviderCapabilities = {
   canResolveMetadata: true,
-  canUseOfficialPlayback: true,
+  canUseOfficialPlayback: false,
   canPlayDirectStream: true,
   canDownloadAuthorizedMedia: false,
   requiresUserAuthentication: false,
