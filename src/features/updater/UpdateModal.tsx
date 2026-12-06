@@ -45,7 +45,7 @@ export function UpdateModal() {
       ? Math.min(1, Math.max(0, progress.bytesWritten / progress.totalBytes))
       : 0;
   const progressPercent = Math.round(progressRatio * 100);
-  const canDismiss = !isMandatory || status === 'cancelled' || status === 'upToDate';
+  const canDismiss = !isMandatory || status === 'upToDate';
 
   return (
     <Modal visible={isModalVisible} transparent animationType="fade" onRequestClose={dismissModal}>
@@ -162,7 +162,7 @@ export function UpdateModal() {
               />
             ) : null}
 
-            {status === 'installReady' && stagedApk ? (
+            {(status === 'installReady' || status === 'cancelled') && stagedApk ? (
               <ActionButton
                 label={STRINGS.updater.startInstallButton}
                 icon="shield-checkmark-outline"
@@ -171,7 +171,7 @@ export function UpdateModal() {
               />
             ) : null}
 
-            {(status === 'failed' || status === 'cancelled') && manifest ? (
+            {(status === 'failed' || (status === 'cancelled' && !stagedApk)) && manifest ? (
               <ActionButton
                 label={STRINGS.updater.retryButton}
                 icon="refresh-outline"

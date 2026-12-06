@@ -10,8 +10,16 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 
 HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
+SAFE_APK_NAME_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*\.apk$')
+MAX_ALLOWED_APK_BYTES = 250 * 1024 * 1024
+ALLOWED_APK_HOSTS: tuple[str, ...] = (
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+)
 EXPECTED_APP_IDS: dict[str, str] = {
     'production': 'com.omnimusic.app',
     'test': 'com.omnimusic.app.dev',
@@ -31,6 +39,23 @@ def normalize_cert_sha256(value: str) -> str:
     if not HEX64_RE.fullmatch(cleaned):
         raise ValueError(f'Invalid signingCertificateSha256 (expected 64 hex chars): {value}')
     return cleaned
+
+
+def validate_apk_url(raw_url: str) -> str:
+    trimmed = raw_url.strip()
+    if not trimmed or len(trimmed) > 2048 or '\\' in trimmed or any(ord(c) < 0x20 or ord(c) == 0x7F for c in trimmed):
+        raise ValueError(f'Malformed or unsafe apk.url: {raw_url}')
+    parsed = urllib.parse.urlparse(trimmed)
+    if parsed.scheme != 'https':
+        raise ValueError(f'apk.url must use HTTPS: {raw_url}')
+    if parsed.username or parsed.password:
+        raise ValueError(f'apk.url must not contain credentials: {raw_url}')
+    if parsed.port not in (None, 443):
+        raise ValueError(f'apk.url must use standard port 443: {raw_url}')
+    host = (parsed.hostname or '').lower()
+    if not host or not any(host == h or host.endswith(f'.{h}') for h in ALLOWED_APK_HOSTS):
+        raise ValueError(f'apk.url host is not in allowlist: {host}')
+    return trimmed
 
 
 def main() -> int:
@@ -53,6 +78,9 @@ def main() -> int:
     if args.app_id != expected_app_id:
         print(f'[ERROR] Manifest appId for {args.variant} must be {expected_app_id}, got {args.app_id}')
         return 1
+    if not args.version_name.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in args.version_name):
+        print(f'[ERROR] Invalid versionName: {args.version_name}')
+        return 1
     if args.version_code <= 0:
         print(f'[ERROR] versionCode must be positive, got {args.version_code}')
         return 1
@@ -61,8 +89,10 @@ def main() -> int:
             f'[ERROR] minimumSupportedVersionCode ({args.min_supported_version_code}) must be in 1..{args.version_code}'
         )
         return 1
-    if not args.apk_url.startswith('https://'):
-        print(f'[ERROR] apk.url must use HTTPS: {args.apk_url}')
+    try:
+        validated_apk_url = validate_apk_url(args.apk_url)
+    except ValueError as exc:
+        print(f'[ERROR] {exc}')
         return 1
     if args.min_sdk < 24:
         print(f'[ERROR] minimumAndroidSdk must be >= 24, got {args.min_sdk}')
@@ -74,13 +104,19 @@ def main() -> int:
         return 1
 
     file_name = apk_path.name
-    if '/' in file_name or '\\' in file_name or '..' in file_name:
+    if (
+        '/' in file_name
+        or '\\' in file_name
+        or '..' in file_name
+        or len(file_name) > 128
+        or not SAFE_APK_NAME_RE.fullmatch(file_name)
+    ):
         print(f'[ERROR] Unsafe apk fileName: {file_name}')
         return 1
 
     size_bytes = apk_path.stat().st_size
-    if size_bytes <= 0:
-        print(f'[ERROR] APK sizeBytes must be positive, got {size_bytes}')
+    if size_bytes <= 0 or size_bytes > MAX_ALLOWED_APK_BYTES:
+        print(f'[ERROR] APK sizeBytes out of allowed range: {size_bytes}')
         return 1
 
     apk_sha256 = sha256_file(apk_path)
@@ -95,7 +131,11 @@ def main() -> int:
         return 1
 
     if args.release_notes_json.strip():
-        notes = json.loads(args.release_notes_json)
+        try:
+            notes = json.loads(args.release_notes_json)
+        except json.JSONDecodeError as exc:
+            print(f'[ERROR] Invalid releaseNotes JSON: {exc}')
+            return 1
         if not isinstance(notes, list) or not all(isinstance(item, str) for item in notes):
             print('[ERROR] releaseNotes must be a JSON array of strings')
             return 1
@@ -106,13 +146,13 @@ def main() -> int:
     manifest = {
         'schemaVersion': 1,
         'appId': args.app_id,
-        'versionName': args.version_name,
+        'versionName': args.version_name.strip(),
         'versionCode': args.version_code,
         'minimumSupportedVersionCode': args.min_supported_version_code,
         'mandatory': bool(args.mandatory),
         'publishedAt': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'apk': {
-            'url': args.apk_url,
+            'url': validated_apk_url,
             'fileName': file_name,
             'sizeBytes': size_bytes,
             'sha256': apk_sha256,

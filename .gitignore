@@ -5,6 +5,10 @@ node_modules/
 .expo/
 dist/
 dist-prod-check/
+dist-test-check/
+security-reports/
+artifacts/
+release-out/
 web-build/
 expo-env.d.ts
 

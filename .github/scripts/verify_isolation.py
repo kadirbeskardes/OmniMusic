@@ -113,6 +113,23 @@ def check_prod_bundle(pattern: str) -> int:
     return 0
 
 
+def check_test_bundle(pattern: str) -> int:
+    paths = sorted(glob.glob(pattern))
+    if not paths:
+        print(f'[ERROR] No test bundle files matched pattern: {pattern}')
+        return 1
+
+    for path in paths:
+        data = pathlib.Path(path).read_bytes()
+        missing = [term for term in REQUIRED_TEST_BUNDLE_TERMS if not contains_bundle_term(data, term)]
+        if missing:
+            print(f'[ERROR] Expected test/debug markers missing from {path}: {missing}')
+            return 1
+
+    print(f'TEST_BUNDLE_ISOLATION_OK ({len(paths)} bundle(s) checked)')
+    return 0
+
+
 def check_prod_apk(apk_path: str) -> int:
     apk = pathlib.Path(apk_path)
     if not apk.is_file():
@@ -171,6 +188,9 @@ def main() -> int:
     bundle_parser = subparsers.add_parser('prod-bundle')
     bundle_parser.add_argument('pattern')
 
+    test_bundle_parser = subparsers.add_parser('test-bundle')
+    test_bundle_parser.add_argument('pattern')
+
     prod_apk_parser = subparsers.add_parser('prod-apk')
     prod_apk_parser.add_argument('apk_path')
 
@@ -182,6 +202,8 @@ def main() -> int:
         return check_repo_safety()
     if args.mode == 'prod-bundle':
         return check_prod_bundle(args.pattern)
+    if args.mode == 'test-bundle':
+        return check_test_bundle(args.pattern)
     if args.mode == 'prod-apk':
         return check_prod_apk(args.apk_path)
     if args.mode == 'test-apk':

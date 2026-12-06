@@ -29,11 +29,12 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
 
 private const val MAX_REDIRECTS = 5
 private const val CONNECT_TIMEOUT_MS = 15_000
@@ -43,8 +44,6 @@ private const val MIN_FREE_DISK_BUFFER_BYTES = 16L * 1024L * 1024L
 private const val PROGRESS_EMIT_INTERVAL_MS = 100L
 private const val BUFFER_SIZE = 16_384
 private val HEX_CHARS = "0123456789abcdef".toCharArray()
-private val SAFE_APK_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+\\.apk$", RegexOption.IGNORE_CASE)
-private val HEX64_REGEX = Regex("^[0-9a-f]{64}$")
 
 class DownloadApkOptions : Record {
   @Field
@@ -61,6 +60,9 @@ class DownloadApkOptions : Record {
 
   @Field
   var expectedPackageName: String = ""
+
+  @Field
+  var expectedVersionCode: Long = 0L
 
   @Field
   var expectedMinVersionCode: Long = 1L
@@ -86,6 +88,9 @@ class InstallApkOptions : Record {
   var expectedPackageName: String = ""
 
   @Field
+  var expectedVersionCode: Long = 0L
+
+  @Field
   var expectedMinVersionCode: Long = 1L
 
   @Field
@@ -98,6 +103,7 @@ class OmniMusicUpdaterModule : Module() {
 
   private val downloadInFlight = AtomicBoolean(false)
   private val cancelRequested = AtomicBoolean(false)
+  private val activeConnection = AtomicReference<HttpsURLConnection?>(null)
   private var activeInstallReceiver: BroadcastReceiver? = null
   private var activeInstallPromise: Promise? = null
   private var activeSessionId: Int = -1
@@ -155,6 +161,7 @@ class OmniMusicUpdaterModule : Module() {
 
     Function("cancelDownload") {
       cancelRequested.set(true)
+      disconnectActiveConnection()
       true
     }
 
@@ -177,6 +184,7 @@ class OmniMusicUpdaterModule : Module() {
 
     OnDestroy {
       cancelRequested.set(true)
+      disconnectActiveConnection()
       unregisterActiveInstallReceiver()
       activeInstallPromise = null
     }
@@ -188,6 +196,17 @@ class OmniMusicUpdaterModule : Module() {
     } else {
       true
     }
+  }
+
+  private fun disconnectActiveConnection() {
+    val connection = activeConnection.getAndSet(null) ?: return
+    Thread {
+      try {
+        connection.disconnect()
+      } catch (_: Exception) {
+        // Ignore network disconnect errors during cancellation/teardown.
+      }
+    }.start()
   }
 
   private fun updatesDirectory(): File {
@@ -218,14 +237,18 @@ class OmniMusicUpdaterModule : Module() {
     var partFile: File? = null
 
     try {
-      val safeName = sanitizeApkFileName(options.fileName)
+      val safeName = UpdaterSecurityValidator.sanitizeApkFileName(options.fileName)
         ?: return failureResult("INVALID_FILENAME", "Unsafe APK filename.")
 
-      val normalizedExpectedSha256 = normalizeHexSha256(options.expectedSha256)
+      val normalizedExpectedSha256 = UpdaterSecurityValidator.normalizeHexSha256(options.expectedSha256)
         ?: return failureResult("INVALID_MANIFEST", "Invalid expected SHA-256 format.")
 
-      val normalizedExpectedCert = normalizeHexSha256(options.expectedSigningCertSha256)
+      val normalizedExpectedCert = UpdaterSecurityValidator.normalizeHexSha256(options.expectedSigningCertSha256)
         ?: return failureResult("INVALID_MANIFEST", "Invalid expected certificate fingerprint.")
+
+      if (options.expectedVersionCode <= 0L) {
+        return failureResult("INVALID_MANIFEST", "Invalid expected versionCode.")
+      }
 
       if (options.expectedSizeBytes <= 0 || options.expectedSizeBytes > MAX_ALLOWED_APK_BYTES) {
         return failureResult("SIZE_OUT_OF_RANGE", "Expected APK size exceeds safety limits.")
@@ -247,6 +270,7 @@ class OmniMusicUpdaterModule : Module() {
       }
 
       val connection = openValidatedHttpsConnection(options.url, options.allowedHosts)
+      activeConnection.set(connection)
       try {
         val contentLength = connection.contentLengthLong
         if (contentLength > 0 && contentLength != options.expectedSizeBytes) {
@@ -299,7 +323,7 @@ class OmniMusicUpdaterModule : Module() {
         }
 
         val actualSha256 = toHexString(digest.digest())
-        if (actualSha256 != normalizedExpectedSha256) {
+        if (!UpdaterSecurityValidator.constantTimeEquals(actualSha256, normalizedExpectedSha256)) {
           partTarget.delete()
           return failureResult("SHA256_MISMATCH", "APK SHA-256 verification failed.")
         }
@@ -307,6 +331,7 @@ class OmniMusicUpdaterModule : Module() {
         val archiveOutcome = verifyApkArchive(
           apkFile = partTarget,
           expectedPackageName = options.expectedPackageName,
+          expectedVersionCode = options.expectedVersionCode,
           expectedMinVersionCode = options.expectedMinVersionCode,
           expectedCertSha256 = normalizedExpectedCert
         )
@@ -333,18 +358,26 @@ class OmniMusicUpdaterModule : Module() {
           "versionCode" to archiveOutcome.versionCode
         )
       } finally {
+        activeConnection.compareAndSet(connection, null)
         connection.disconnect()
       }
-    } catch (e: SecurityValidationException) {
+    } catch (e: UpdaterSecurityException) {
       partFile?.delete()
       return failureResult(e.code, e.message ?: "Security validation failed.")
     } catch (_: IOException) {
       partFile?.delete()
+      if (cancelRequested.get()) {
+        return mapOf("status" to "cancelled")
+      }
       return failureResult("OFFLINE_OR_TIMEOUT", "Network error while downloading update.")
     } catch (_: Exception) {
       partFile?.delete()
+      if (cancelRequested.get()) {
+        return mapOf("status" to "cancelled")
+      }
       return failureResult("DOWNLOAD_FAILED", "Unexpected error while downloading update.")
     } finally {
+      activeConnection.set(null)
       downloadInFlight.set(false)
     }
   }
@@ -359,9 +392,9 @@ class OmniMusicUpdaterModule : Module() {
       return
     }
 
-    val expectedSha256 = normalizeHexSha256(options.expectedSha256)
-    val expectedCert = normalizeHexSha256(options.expectedSigningCertSha256)
-    if (expectedSha256 == null || expectedCert == null) {
+    val expectedSha256 = UpdaterSecurityValidator.normalizeHexSha256(options.expectedSha256)
+    val expectedCert = UpdaterSecurityValidator.normalizeHexSha256(options.expectedSigningCertSha256)
+    if (expectedSha256 == null || expectedCert == null || options.expectedVersionCode <= 0L) {
       apkFile.delete()
       promise.resolve(failureResult("INVALID_MANIFEST", "Invalid verification metadata."))
       return
@@ -374,7 +407,7 @@ class OmniMusicUpdaterModule : Module() {
     }
 
     val actualSha256 = computeSha256(apkFile)
-    if (actualSha256 != expectedSha256) {
+    if (!UpdaterSecurityValidator.constantTimeEquals(actualSha256, expectedSha256)) {
       apkFile.delete()
       promise.resolve(failureResult("SHA256_MISMATCH", "Staged APK SHA-256 verification failed."))
       return
@@ -383,6 +416,7 @@ class OmniMusicUpdaterModule : Module() {
     val archiveOutcome = verifyApkArchive(
       apkFile = apkFile,
       expectedPackageName = options.expectedPackageName,
+      expectedVersionCode = options.expectedVersionCode,
       expectedMinVersionCode = options.expectedMinVersionCode,
       expectedCertSha256 = expectedCert
     )
@@ -493,6 +527,7 @@ class OmniMusicUpdaterModule : Module() {
 
         when (status) {
           PackageInstaller.STATUS_SUCCESS -> {
+            cleanupUpdatesDirectory(keepFile = null)
             completeInstallPromise(mapOf("status" to "installed"))
           }
           PackageInstaller.STATUS_FAILURE_ABORTED -> {
@@ -536,87 +571,87 @@ class OmniMusicUpdaterModule : Module() {
     }
   }
 
-  private fun openValidatedHttpsConnection(initialUrl: String, allowedHosts: List<String>): HttpURLConnection {
+  private fun openValidatedHttpsConnection(initialUrl: String, allowedHosts: List<String>): HttpsURLConnection {
     var currentUrl = URL(initialUrl)
     for (hop in 0..MAX_REDIRECTS) {
-      validateHttpsTarget(currentUrl, allowedHosts)
-      val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+      if (cancelRequested.get()) {
+        throw IOException("Download cancelled.")
+      }
+      UpdaterSecurityValidator.validateHttpsTarget(currentUrl, allowedHosts)
+      val resolvedAddresses = InetAddress.getAllByName(currentUrl.host)
+      UpdaterSecurityValidator.validateResolvedAddresses(resolvedAddresses)
+
+      val rawConnection = currentUrl.openConnection()
+      if (rawConnection !is HttpsURLConnection) {
+        throw UpdaterSecurityException("INSECURE_URL", "Expected TLS HttpsURLConnection transport.")
+      }
+      val connection = rawConnection.apply {
         instanceFollowRedirects = false
         connectTimeout = CONNECT_TIMEOUT_MS
         readTimeout = READ_TIMEOUT_MS
         requestMethod = "GET"
         setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream")
       }
+      activeConnection.set(connection)
       connection.connect()
 
       val code = connection.responseCode
       if (code in 300..399) {
         val location = connection.getHeaderField("Location")
+        activeConnection.compareAndSet(connection, null)
         connection.disconnect()
         if (location.isNullOrBlank()) {
-          throw SecurityValidationException("DOWNLOAD_FAILED", "Redirect missing Location header.")
+          throw UpdaterSecurityException("DOWNLOAD_FAILED", "Redirect missing Location header.")
         }
         currentUrl = URL(currentUrl, location)
         continue
       }
 
       if (code !in 200..299) {
+        activeConnection.compareAndSet(connection, null)
         connection.disconnect()
-        throw SecurityValidationException("DOWNLOAD_FAILED", "HTTP status $code while downloading APK.")
+        throw UpdaterSecurityException("DOWNLOAD_FAILED", "HTTP status $code while downloading APK.")
       }
       return connection
     }
-    throw SecurityValidationException("DOWNLOAD_FAILED", "Too many redirects while downloading APK.")
-  }
-
-  private fun validateHttpsTarget(url: URL, allowedHosts: List<String>) {
-    if (!url.protocol.equals("https", ignoreCase = true)) {
-      throw SecurityValidationException("INSECURE_URL", "Non-HTTPS APK URLs or redirects are rejected.")
-    }
-    if (!url.userInfo.isNullOrEmpty()) {
-      throw SecurityValidationException("INSECURE_URL", "Credentials in APK URL are rejected.")
-    }
-    if (allowedHosts.isNotEmpty()) {
-      val host = url.host.lowercase(Locale.ROOT)
-      val allowed = allowedHosts.any { candidate ->
-        val norm = candidate.trim().lowercase(Locale.ROOT)
-        host == norm || host.endsWith(".$norm")
-      }
-      if (!allowed) {
-        throw SecurityValidationException("DISALLOWED_HOST", "APK host is not on allowlist.")
-      }
-    }
+    throw UpdaterSecurityException("DOWNLOAD_FAILED", "Too many redirects while downloading APK.")
   }
 
   private fun verifyApkArchive(
     apkFile: File,
     expectedPackageName: String,
+    expectedVersionCode: Long,
     expectedMinVersionCode: Long,
     expectedCertSha256: String
   ): ArchiveVerificationOutcome {
+    val zipFailure = UpdaterSecurityValidator.validateApkZipEntries(apkFile)
+    if (zipFailure != null) {
+      return ArchiveVerificationOutcome(zipFailure.code, zipFailure.message, 0L)
+    }
+
     val archiveInfo = getArchivePackageInfo(apkFile.absolutePath)
       ?: return ArchiveVerificationOutcome("INVALID_APK_ARCHIVE", "Downloaded file is not a valid APK archive.", 0L)
-
-    if (archiveInfo.packageName != expectedPackageName || archiveInfo.packageName != context.packageName) {
-      return ArchiveVerificationOutcome("PACKAGE_MISMATCH", "APK package name mismatch.", 0L)
-    }
 
     val installedInfo = getInstalledPackageInfo()
     val installedVersionCode = extractVersionCode(installedInfo)
     val archiveVersionCode = extractVersionCode(archiveInfo)
-
-    if (archiveVersionCode < expectedMinVersionCode || archiveVersionCode <= installedVersionCode) {
-      return ArchiveVerificationOutcome("DOWNGRADE_REJECTED", "APK versionCode is not newer than installed build.", archiveVersionCode)
-    }
-
     val archiveCerts = extractSigningCertSha256s(archiveInfo)
-    if (archiveCerts.isEmpty() || !archiveCerts.contains(expectedCertSha256)) {
-      return ArchiveVerificationOutcome("CERTIFICATE_MISMATCH", "APK signing certificate does not match expected fingerprint.", archiveVersionCode)
-    }
-
     val installedCerts = extractSigningCertSha256s(installedInfo)
-    if (installedCerts.isNotEmpty() && archiveCerts.none { installedCerts.contains(it) }) {
-      return ArchiveVerificationOutcome("CERTIFICATE_MISMATCH", "APK signing certificate does not match installed app signer.", archiveVersionCode)
+
+    val failure = UpdaterSecurityValidator.validateArchiveMetadata(
+      archivePackageName = archiveInfo.packageName,
+      expectedPackageName = expectedPackageName,
+      installedPackageName = context.packageName,
+      archiveVersionCode = archiveVersionCode,
+      expectedVersionCode = expectedVersionCode,
+      expectedMinVersionCode = expectedMinVersionCode,
+      installedVersionCode = installedVersionCode,
+      archiveCerts = archiveCerts,
+      expectedCertSha256 = expectedCertSha256,
+      installedCerts = installedCerts
+    )
+    if (failure != null) {
+      return ArchiveVerificationOutcome(failure.code, failure.message, archiveVersionCode)
     }
 
     return ArchiveVerificationOutcome(null, null, archiveVersionCode)
@@ -670,7 +705,12 @@ class OmniMusicUpdaterModule : Module() {
       } else if (signingInfo.hasMultipleSigners()) {
         signingInfo.apkContentsSigners ?: emptyArray()
       } else {
-        signingInfo.signingCertificateHistory ?: emptyArray()
+        val activeSigner = signingInfo.signingCertificateHistory?.lastOrNull()
+        if (activeSigner != null) {
+          arrayOf(activeSigner)
+        } else {
+          signingInfo.apkContentsSigners ?: emptyArray()
+        }
       }
     } else {
       @Suppress("DEPRECATION")
@@ -691,18 +731,6 @@ class OmniMusicUpdaterModule : Module() {
       @Suppress("DEPRECATION")
       intent.getParcelableExtra(key)
     }
-  }
-
-  private fun sanitizeApkFileName(raw: String): String? {
-    if (raw.contains('/') || raw.contains('\\') || raw.contains("..")) {
-      return null
-    }
-    return if (SAFE_APK_NAME_REGEX.matches(raw)) raw else null
-  }
-
-  private fun normalizeHexSha256(raw: String): String? {
-    val cleaned = raw.trim().replace(":", "").lowercase(Locale.ROOT)
-    return if (HEX64_REGEX.matches(cleaned)) cleaned else null
   }
 
   private fun computeSha256(file: File): String {
@@ -744,5 +772,3 @@ private data class ArchiveVerificationOutcome(
   val errorMessage: String?,
   val versionCode: Long
 )
-
-private class SecurityValidationException(val code: String, message: String) : Exception(message)

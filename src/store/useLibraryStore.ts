@@ -25,6 +25,8 @@ import {
   toggleFavoriteTrack,
   upsertTracks,
 } from '@/database/trackRepository';
+import { providerResultToUpsertTrackInput } from '@/providers/catalogTrackMapper';
+import type { ProviderResult } from '@/providers/types';
 import { pickAndStageLocalAudioFiles } from '@/services/documentImportService';
 import {
   checkAudioMediaPermission,
@@ -66,6 +68,7 @@ interface LibraryState {
   readonly requestPermissionAndScan: () => Promise<void>;
   readonly scanDeviceLibrary: () => Promise<MediaScanResult | null>;
   readonly importLocalFiles: () => Promise<DocumentImportResult | null>;
+  readonly saveCatalogTracks: (results: readonly ProviderResult[]) => Promise<readonly Track[]>;
   readonly toggleFavorite: (trackId: string) => Promise<boolean>;
   readonly clearHistory: () => Promise<void>;
   readonly createPlaylist: (
@@ -309,6 +312,32 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         errorMessage: STRINGS.errors.documentImportFailed,
       });
       return null;
+    }
+  },
+
+  saveCatalogTracks: async (results) => {
+    const inputs = results
+      .map(providerResultToUpsertTrackInput)
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+    if (inputs.length === 0) {
+      return [];
+    }
+
+    try {
+      const savedTracks = await runWithDatabase((db) => upsertTracks(db, inputs));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage:
+          savedTracks.length === 1 && savedTracks[0]
+            ? STRINGS.searchAdd.catalogTrackSaved(savedTracks[0].title)
+            : STRINGS.searchAdd.catalogTracksSaved(savedTracks.length),
+        errorMessage: null,
+      });
+      return savedTracks;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return [];
     }
   },
 

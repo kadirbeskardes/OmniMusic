@@ -12,6 +12,13 @@ import {
   simulateTestUpdateError,
   simulateTestUpdatePrompt,
 } from '@/debug/updaterSimulator';
+import {
+  clearProviderDiagnostics,
+  getRecentProviderDiagnostics,
+  listMediaProviders,
+  resolveMediaSourceUrl,
+} from '@/providers/providerRegistry';
+import type { ProviderDiagnosticEvent } from '@/providers/types';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
@@ -45,6 +52,19 @@ export function DebugMenuScreen() {
   const [inspection, setInspection] = useState<DatabaseInspection | null>(null);
   const [inspectionError, setInspectionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [providerEvents, setProviderEvents] = useState<readonly ProviderDiagnosticEvent[]>(() =>
+    getRecentProviderDiagnostics(),
+  );
+  const providers = listMediaProviders();
+
+  const refreshProviderDiagnostics = () => {
+    setProviderEvents(getRecentProviderDiagnostics());
+  };
+
+  const simulateProviderProbe = async (rawUrl: string) => {
+    await resolveMediaSourceUrl(rawUrl);
+    refreshProviderDiagnostics();
+  };
 
   const loadInspection = useCallback(async () => {
     setIsLoading(true);
@@ -219,6 +239,62 @@ export function DebugMenuScreen() {
         <DebugRow
           label={DEBUG_STRINGS.playbackInspectorModesLabel}
           value={`${isShuffleEnabled ? 'shuffle' : 'linear'} / ${repeatMode}`}
+        />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.providerInspectorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <View style={styles.card}>
+          {providers.map((provider) => {
+            const caps = provider.getCapabilities();
+            const capSummary = [
+              caps.canResolveMetadata ? 'meta' : null,
+              caps.canUseOfficialPlayback ? 'official' : null,
+              caps.canPlayDirectStream ? 'stream' : null,
+              caps.canDownloadAuthorizedMedia ? 'download' : 'no-dl',
+              caps.requiresUserAuthentication ? 'auth' : 'no-auth',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return <DebugRow key={provider.id} label={provider.displayName} value={capSummary} />;
+          })}
+          <DebugRow
+            label={DEBUG_STRINGS.providerInspectorEventsLabel}
+            value={
+              providerEvents.length > 0
+                ? providerEvents
+                    .slice(0, 5)
+                    .map(
+                      (ev) =>
+                        `${ev.providerId}:${ev.errorCode ?? ev.playbackMode} (${ev.durationMs}ms)`,
+                    )
+                    .join(' | ')
+                : DEBUG_STRINGS.providerInspectorEmptyEvents
+            }
+          />
+        </View>
+        <ActionButton
+          label={DEBUG_STRINGS.providerInspectorRefreshButton}
+          variant="secondary"
+          onPress={refreshProviderDiagnostics}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.providerInspectorSimulateHttpButton}
+          variant="secondary"
+          onPress={() => void simulateProviderProbe('http://insecure.example.com/song.mp3')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.providerInspectorSimulateSsrfButton}
+          variant="secondary"
+          onPress={() => void simulateProviderProbe('https://127.0.0.1/internal.mp3')}
+        />
+        <ActionButton
+          label={DEBUG_STRINGS.providerInspectorClearButton}
+          variant="secondary"
+          onPress={() => {
+            clearProviderDiagnostics();
+            refreshProviderDiagnostics();
+          }}
         />
       </View>
 

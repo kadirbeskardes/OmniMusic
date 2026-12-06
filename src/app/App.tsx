@@ -6,6 +6,7 @@ import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-c
 
 import { UpdateModal } from '@/features/updater/UpdateModal';
 import { RootNavigator } from '@/navigation/RootNavigator';
+import { cleanupStagedUpdatesOnStartup } from '@/services/updater/updateService';
 import { useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
@@ -17,6 +18,7 @@ export function App() {
     void useLibraryStore.getState().initializeLibrary();
     void useAppShellStore.getState().loadLibrarySettings();
     void usePlaybackStore.getState().loadPlaybackSettings();
+    void cleanupStagedUpdatesOnStartup();
     void useUpdaterStore
       .getState()
       .loadInitialState()

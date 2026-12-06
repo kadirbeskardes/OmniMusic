@@ -383,6 +383,17 @@ describe('OmniMusic local library, full player, and playlist flow', () => {
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearSearchButton));
     expect(screen.queryByText(STRINGS.searchAdd.searchResultsCount(1))).toBeNull();
 
+    // Test Phase 5 URL resolver for direct authorized HTTPS stream and unsupported URL
+    const sourceUrlInput = screen.getByLabelText(STRINGS.accessibility.sourceUrlInput);
+    await fireEvent.changeText(
+      sourceUrlInput,
+      'https://cdn.example.org/tracks/Demo%20Artist%20-%20Live%20Mix.mp3',
+    );
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.resolveSourceUrlButton));
+    expect(await screen.findByText(STRINGS.providers.modeBadges.authorized_stream)).toBeTruthy();
+    expect(screen.getByText('Live Mix')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearSourceUrlButton));
+
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.libraryTab));
     const artistsFilterLabel = STRINGS.accessibility.libraryFilterTab(
       STRINGS.library.filters.artists,

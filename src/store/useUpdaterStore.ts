@@ -46,6 +46,8 @@ const BUSY_STATUSES: ReadonlySet<UpdaterStatus> = new Set([
   'installing',
 ]);
 
+let activeDownloadAttemptId = 0;
+
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: 'idle',
   lastCheckedAt: null,
@@ -139,6 +141,8 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       return;
     }
 
+    const attemptId = ++activeDownloadAttemptId;
+
     set({
       status: 'downloading',
       progress: {
@@ -152,7 +156,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     });
 
     const outcome = await downloadAndVerifyUpdateApk(availableManifest, (progress) => {
-      if (get().status === 'cancelled') {
+      if (attemptId !== activeDownloadAttemptId || get().status === 'cancelled') {
         return;
       }
       const nextStatus =
@@ -165,7 +169,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       });
     });
 
-    if (get().status === 'cancelled') {
+    if (attemptId !== activeDownloadAttemptId || get().status === 'cancelled') {
       return;
     }
 
@@ -203,7 +207,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
   startInstall: async () => {
     const { availableManifest, stagedApk, status } = get();
-    if (!availableManifest || !stagedApk || status !== 'installReady') {
+    if (!availableManifest || !stagedApk || (status !== 'installReady' && status !== 'cancelled')) {
       return;
     }
 
@@ -260,6 +264,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   cancelUpdate: () => {
     const { status, isMandatory } = get();
     if (status === 'downloading') {
+      activeDownloadAttemptId += 1;
       nativeUpdaterBridge.cancelDownload();
       set({
         status: 'cancelled',
@@ -293,7 +298,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
   dismissModal: () => {
     const { isMandatory, status } = get();
-    if (isMandatory && status !== 'cancelled' && status !== 'upToDate') {
+    if (isMandatory && status !== 'upToDate') {
       return;
     }
     set({ isModalVisible: false });
