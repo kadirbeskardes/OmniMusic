@@ -497,6 +497,7 @@ describe('OmniMusic deep security, penetration, and deterministic fuzzing suite'
           <html><head>
             <link rel="alternate" type="application/json+oembed" href="https://169.254.169.254/latest/meta-data" />
             <meta property="og:title" content="Safe Track Title" />
+            <meta property="og:audio" content="https://cdn.example.org/audio/safe-track.mp3" />
           </head></html>`,
       };
     }) as unknown as typeof fetch;
@@ -506,7 +507,29 @@ describe('OmniMusic deep security, penetration, and deterministic fuzzing suite'
     });
     expect(ssrfRes.ok).toBe(true);
     expect(ssrfRes.title).toBe('Safe Track Title');
+    expect(ssrfRes.playbackMode).toBe('extracted_stream');
+    expect(ssrfRes.streamUrl).toBe('https://cdn.example.org/audio/safe-track.mp3');
     expect(ssrfOembedFetch).toHaveBeenCalledTimes(1);
+
+    // 1b. SSRF embedded og:audio pointing to localhost must be rejected
+    const ssrfAudioFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://music.example.org/track/evil',
+      headers: { get: () => 'text/html' },
+      text: async () => `
+        <html><head>
+          <meta property="og:title" content="Blocked Audio" />
+          <meta property="og:audio" content="https://127.0.0.1/secret.mp3" />
+        </head></html>`,
+    })) as unknown as typeof fetch;
+
+    const ssrfAudioRes = await resolveMediaSourceUrl('https://music.example.org/track/evil', {
+      fetchFn: ssrfAudioFetch,
+    });
+    expect(ssrfAudioRes.ok).toBe(false);
+    expect(ssrfAudioRes.streamUrl).toBeNull();
+    expect(ssrfAudioRes.playbackMode).toBe('unsupported');
 
     // 2. Hostile IDs in Audius and Internet Archive URL builders must return null
     expect(buildAudiusOfficialStreamUrl('../admin')).toBeNull();

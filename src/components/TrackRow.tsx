@@ -31,13 +31,11 @@ export function TrackRow({
   const subtitle = track.album ? `${artistName} · ${track.album}` : artistName;
   const durationLabel = formatDurationMs(track.durationMs);
   const iconName =
-    track.playbackMode === 'official_external'
-      ? 'open-outline'
-      : isActive && isPlaying
-        ? 'volume-high'
-        : track.playbackMode === 'authorized_stream'
-          ? 'radio-outline'
-          : 'musical-note';
+    isActive && isPlaying
+      ? 'volume-high'
+      : track.playbackMode === 'authorized_stream' || track.playbackMode === 'extracted_stream'
+        ? 'radio-outline'
+        : 'musical-note';
 
   return (
     <View style={[styles.row, isActive ? styles.rowActive : null]}>
@@ -98,7 +96,7 @@ export function TrackRow({
           </Pressable>
         ) : null}
 
-        {onAddToQueue && track.playbackMode !== 'official_external' ? (
+        {onAddToQueue ? (
           <Pressable
             onPress={() => onAddToQueue(track)}
             hitSlop={4}

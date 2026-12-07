@@ -39,9 +39,43 @@ SYNTHETIC_PENTEST_FILES: frozenset[str] = frozenset(
     }
 )
 
+TEST_SYNTHETIC_BASIC_AUTH_RE = re.compile(
+    r'https?://user[^:/\s"\'`@$]*:[^/\s"\'`@$]*@[A-Za-z0-9.-]+'
+)
+
 SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE = re.compile(
     r'https?://user(?:\{i\})?:pass(?:\{i\})?@github\.com'
 )
+
+
+def is_test_source_path(rel: str) -> bool:
+    """Return True for unit/integration test paths that may hold synthetic URL fixtures."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if len(parts) >= 2 and parts[0] == '__tests__':
+        return True
+    return (
+        len(parts) >= 5
+        and parts[0] == 'modules'
+        and parts[2:5] == ('android', 'src', 'test')
+    )
+
+
+def find_secret_pattern_matches(text: str, rel_path: str) -> list[str]:
+    """Return secret pattern names matched in `text`, allowing only synthetic test placeholders."""
+    is_pentest = rel_path in SYNTHETIC_PENTEST_FILES
+    is_test = is_test_source_path(rel_path)
+    matched_names: list[str] = []
+    for name, pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            if name == 'basic_auth_url':
+                literal = match.group(0)
+                if is_pentest and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(literal):
+                    continue
+                if is_test and TEST_SYNTHETIC_BASIC_AUTH_RE.fullmatch(literal):
+                    continue
+            matched_names.append(name)
+            break
+    return matched_names
 
 CREDENTIAL_ASSIGNMENT_RE = re.compile(
     r"""(?i)\b(?:api_?key|secret_?key|private_?key|access_?token|auth_?token|keystore_?pass(?:word)?|signing_?pass(?:word)?)\b\s*[:=]\s*['"]([^'"\s]{20,})['"]"""
@@ -69,15 +103,10 @@ KOTLIN_DANGEROUS_SINKS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 BANNED_PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ('banned_extractor', re.compile(r'\b(?:ytdl|youtube-dl|yt-dlp|UniversalExtractor|ffmpeg-kit)\b', re.IGNORECASE)),
-    ('banned_yt_stream', re.compile(r'googlevideo\.com|signatureCipher', re.IGNORECASE)),
+    ('banned_legacy_pkg', re.compile(r'\b(?:ffmpeg-kit|youtube-dl-exec)\b', re.IGNORECASE)),
 )
 
 BANNED_DEX_MARKERS: tuple[bytes, ...] = (
-    b'googlevideo.com',
-    b'signatureCipher',
-    b'youtube-dl',
-    b'yt-dlp',
     b'ffmpegkit',
     b'ALLOW_ALL_HOSTNAME_VERIFIER',
     b'TrustAllX509',
@@ -86,8 +115,6 @@ BANNED_DEX_MARKERS: tuple[bytes, ...] = (
 
 BANNED_NPM_PACKAGES: tuple[str, ...] = (
     'ffmpeg-kit-react-native',
-    'ytdl-core',
-    '@distube/ytdl-core',
     'youtube-dl-exec',
 )
 
@@ -251,6 +278,8 @@ def check_source_sast(report_path: str | None) -> int:
 
     ts_targets = [
         pathlib.Path('app.config.ts'),
+        pathlib.Path('modules/omnimusic-updater/index.ts'),
+        pathlib.Path('modules/omnimusic-extractor/index.ts'),
         *sorted(pathlib.Path('src').rglob('*.ts')),
         *sorted(pathlib.Path('src').rglob('*.tsx')),
         *sorted(pathlib.Path('plugins').rglob('*.js')),
@@ -327,6 +356,38 @@ def check_source_sast(report_path: str | None) -> int:
         if guard not in combined_kotlin:
             errors.append(f'Missing required Kotlin updater security guard: {guard}')
 
+    extractor_kotlin_root = pathlib.Path('modules/omnimusic-extractor/android/src/main')
+    extractor_kotlin_files = (
+        sorted(extractor_kotlin_root.rglob('*.kt')) if extractor_kotlin_root.is_dir() else []
+    )
+    if not extractor_kotlin_files:
+        errors.append('Expected Kotlin extractor source files under modules/omnimusic-extractor/android/src/main')
+
+    combined_extractor_kotlin = ''
+    for path in extractor_kotlin_files:
+        files_scanned += 1
+        text = path.read_text(encoding='utf-8', errors='ignore')
+        combined_extractor_kotlin += '\n' + text
+        rel = path.as_posix()
+        for name, pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                errors.append(f'Secret pattern ({name}) matched in {rel}')
+        for name, pattern in KOTLIN_DANGEROUS_SINKS:
+            if pattern.search(text):
+                errors.append(f'Dangerous Kotlin sink ({name}) matched in {rel}')
+        if CLEARTEXT_HTTP_PATTERN.search(text):
+            errors.append(f'Cleartext http:// URL found in Kotlin extractor module: {rel}')
+
+    required_extractor_guards = (
+        'ExtractorSecurityValidator.validateHttpsUrl',
+        'ExtractorSecurityValidator.validateResolvedAddresses',
+        'SsrfSafeDns',
+        'followSslRedirects(false)',
+    )
+    for guard in required_extractor_guards:
+        if guard not in combined_extractor_kotlin:
+            errors.append(f'Missing required Kotlin extractor security guard: {guard}')
+
     for py_script in sorted(pathlib.Path('.github/scripts').glob('*.py')):
         files_scanned += 1
         errors.extend(audit_python_script_ast(py_script))
@@ -376,20 +437,9 @@ def check_repo_entropy_secrets(report_path: str | None) -> int:
             errors.append(f'Java KeyStore (JKS) binary header detected in tracked file: {rel}')
             continue
 
-        if rel.startswith('__tests__/') or rel.startswith('modules/omnimusic-updater/android/src/test/'):
-            continue
-
         text = raw_bytes.decode('utf-8', errors='ignore')
-        for name, pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(text):
-                if (
-                    name == 'basic_auth_url'
-                    and rel in SYNTHETIC_PENTEST_FILES
-                    and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(match.group(0))
-                ):
-                    continue
-                errors.append(f'Secret pattern ({name}) detected in tracked file: {rel}')
-                break
+        for name in find_secret_pattern_matches(text, rel):
+            errors.append(f'Secret pattern ({name}) detected in tracked file: {rel}')
 
         if not rel.startswith('docs/') and not rel.startswith('examples/'):
             for match in CREDENTIAL_ASSIGNMENT_RE.finditer(text):
@@ -744,9 +794,9 @@ def audit_apk_archive_structure(apk: pathlib.Path, variant: str) -> list[str]:
                 for prod_secret in PROD_ONLY_SECRETS:
                     if prod_secret.encode('utf-8') in bundle_bytes or prod_secret.encode('utf-16le') in bundle_bytes:
                         errors.append(f'Production secret name leaked into APK JS bundle: {prod_secret}')
-                for marker in (b'googlevideo.com', b'signatureCipher', b'yt-dlp', b'youtube-dl'):
+                for marker in (b'ffmpeg-kit', b'youtube-dl-exec'):
                     if marker in bundle_bytes:
-                        errors.append(f'Banned provider extractor marker ({marker.decode()}) found in APK JS bundle')
+                        errors.append(f'Banned package marker ({marker.decode()}) found in APK JS bundle')
 
             for entry in sorted(seen_names):
                 if re.fullmatch(r'classes\d*\.dex', entry):
@@ -882,19 +932,9 @@ def check_git_diff_secrets(base_ref: str, head_ref: str, report_path: str | None
         if not line.startswith('+') or line.startswith('+++'):
             continue
         added_lines += 1
-        if current_file.startswith('__tests__/') or current_file.startswith('modules/omnimusic-updater/android/src/test/'):
-            continue
         content = line[1:]
-        for name, pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(content):
-                if (
-                    name == 'basic_auth_url'
-                    and current_file in SYNTHETIC_PENTEST_FILES
-                    and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(match.group(0))
-                ):
-                    continue
-                errors.append(f'Secret pattern ({name}) added in git history for {current_file}')
-                break
+        for name in find_secret_pattern_matches(content, current_file):
+            errors.append(f'Secret pattern ({name}) added in git history for {current_file}')
 
     report = {
         'mode': 'git-diff-secrets',

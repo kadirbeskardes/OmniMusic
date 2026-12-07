@@ -9,6 +9,7 @@ release-out/
 web-build/
 android/
 ios/
+modules/*/android/build/
 coverage/
 agents/
 docs/

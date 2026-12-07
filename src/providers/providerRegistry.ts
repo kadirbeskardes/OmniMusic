@@ -1,6 +1,9 @@
 import { STRINGS } from '@/constants/strings';
 import { audiusOfficialProvider, searchAudiusTracks } from '@/providers/audiusOfficialProvider';
-import { dailymotionOfficialProvider } from '@/providers/dailymotionOfficialProvider';
+import {
+  dailymotionOfficialProvider,
+  searchDailymotionTracks,
+} from '@/providers/dailymotionOfficialProvider';
 import { directAudioUrlProvider } from '@/providers/directAudioUrlProvider';
 import {
   internetArchiveProvider,
@@ -8,7 +11,10 @@ import {
 } from '@/providers/internetArchiveProvider';
 import { oembedCatalogProvider } from '@/providers/oembedCatalogProvider';
 import { rssAudioFeedProvider } from '@/providers/rssAudioFeedProvider';
-import { soundcloudOfficialProvider } from '@/providers/soundcloudOfficialProvider';
+import {
+  searchSoundCloudTracks,
+  soundcloudOfficialProvider,
+} from '@/providers/soundcloudOfficialProvider';
 import type {
   MediaProvider,
   OpenCatalogSearchResponse,
@@ -24,7 +30,7 @@ import {
   ProviderUrlError,
   redactSensitiveUrl,
 } from '@/providers/urlSecurity';
-import { youtubeOfficialProvider } from '@/providers/youtubeOfficialProvider';
+import { searchYouTubeTracks, youtubeOfficialProvider } from '@/providers/youtubeOfficialProvider';
 
 const MAX_DIAGNOSTIC_EVENTS = 20;
 
@@ -88,8 +94,8 @@ export function findProviderForUrl(rawUrl: string): MediaProvider | null {
 }
 
 /**
- * Validates, normalizes, and resolves an external URL via the matching policy-compliant adapter,
- * falling back to unified oEmbed/OpenGraph metadata discovery for general HTTPS media pages.
+ * Validates, normalizes, and resolves an external URL via the matching audio extractor adapter
+ * for direct in-app playback in OmniMusic's own player.
  */
 export async function resolveMediaSourceUrl(
   rawUrl: string,
@@ -182,8 +188,11 @@ export async function resolveMediaSourceUrl(
   return resolved;
 }
 
+type SearchableProviderId = Exclude<OpenCatalogSearchSource, 'all'>;
+
 /**
- * Searches official open-API audio catalogs (Audius & Internet Archive) for native streamable tracks.
+ * Searches supported audio platforms (YouTube, Dailymotion, SoundCloud, Audius, Internet Archive)
+ * for tracks playable directly in OmniMusic's native player.
  */
 export async function searchOpenMusicCatalogs(
   query: string,
@@ -197,11 +206,35 @@ export async function searchOpenMusicCatalogs(
 
   const startedAt = Date.now();
   const tasks: Promise<{
-    readonly providerId: 'audius_official' | 'internet_archive';
+    readonly providerId: SearchableProviderId;
     readonly items: readonly ProviderResult[];
     readonly errorCode: ProviderErrorCode | null;
   }>[] = [];
 
+  if (source === 'all' || source === 'youtube_official') {
+    tasks.push(
+      searchYouTubeTracks(trimmed, options).then((res) => ({
+        providerId: 'youtube_official' as const,
+        ...res,
+      })),
+    );
+  }
+  if (source === 'all' || source === 'dailymotion_official') {
+    tasks.push(
+      searchDailymotionTracks(trimmed, options).then((res) => ({
+        providerId: 'dailymotion_official' as const,
+        ...res,
+      })),
+    );
+  }
+  if (source === 'all' || source === 'soundcloud_official') {
+    tasks.push(
+      searchSoundCloudTracks(trimmed, options).then((res) => ({
+        providerId: 'soundcloud_official' as const,
+        ...res,
+      })),
+    );
+  }
   if (source === 'all' || source === 'audius_official') {
     tasks.push(
       searchAudiusTracks(trimmed, options).then((res) => ({
@@ -225,12 +258,17 @@ export async function searchOpenMusicCatalogs(
 
   for (const outcome of outcomes) {
     items.push(...outcome.items);
-    if (outcome.errorCode) {
+    const suppressUnavailableInAll =
+      source === 'all' && outcome.errorCode === 'EXTRACTOR_UNAVAILABLE';
+    if (outcome.errorCode && !suppressUnavailableInAll) {
       errors.push(outcome.errorCode);
     }
     recordDiagnostic({
       providerId: outcome.providerId,
-      playbackMode: outcome.items.length > 0 ? 'authorized_stream' : 'unsupported',
+      playbackMode:
+        outcome.items.length > 0
+          ? (outcome.items[0]?.playbackMode ?? 'extracted_stream')
+          : 'unsupported',
       redactedUrl: `search://${outcome.providerId}?q=${encodeURIComponent(trimmed.slice(0, 40))}`,
       httpStatus: outcome.items[0]?.httpStatus ?? null,
       durationMs: Math.max(0, Date.now() - startedAt),

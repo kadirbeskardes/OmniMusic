@@ -1,22 +1,27 @@
 import { STRINGS } from '@/constants/strings';
 import {
-  decodeHtmlEntities,
-  fetchSafeMetadataJson,
-  fetchSafeTextDocument,
-  parseAndValidateHttpsUrl,
-  sanitizeRemoteMetadataText,
-} from '@/providers/urlSecurity';
+  defaultNativeExtractorBridge,
+  setCachedExtractedStream,
+  validateExtractedHttpsUrl,
+} from '@/providers/nativeExtractorBridge';
 import type {
   MediaProvider,
   ProviderCapabilities,
   ProviderResolveOptions,
   ProviderResult,
 } from '@/providers/types';
+import {
+  decodeHtmlEntities,
+  fetchSafeMetadataJson,
+  fetchSafeTextDocument,
+  parseAndValidateHttpsUrl,
+  sanitizeRemoteMetadataText,
+} from '@/providers/urlSecurity';
 
 const OEMBED_CATALOG_CAPABILITIES: ProviderCapabilities = {
   canResolveMetadata: true,
-  canUseOfficialPlayback: true,
-  canPlayDirectStream: false,
+  canUseOfficialPlayback: false,
+  canPlayDirectStream: true,
   canDownloadAuthorizedMedia: false,
   requiresUserAuthentication: false,
 };
@@ -89,7 +94,7 @@ function extractOembedJsonUrl(headHtml: string, pageUrl: string): string | null 
   return null;
 }
 
-function readSafeThumbnailUrl(raw: string | null, pageUrl: string): string | null {
+function resolveSafePageRelativeHttpsUrl(raw: string | null, pageUrl: string): string | null {
   if (!raw) {
     return null;
   }
@@ -101,6 +106,56 @@ function readSafeThumbnailUrl(raw: string | null, pageUrl: string): string | nul
   }
 }
 
+/**
+ * Extracts embedded direct HTTPS audio streams from HTML pages (og:audio, <audio>, <source type="audio/...">).
+ */
+function extractEmbeddedHtmlAudioUrl(
+  html: string,
+  headHtml: string,
+  pageUrl: string,
+): string | null {
+  const ogAudioRaw = extractMetaContent(headHtml, [
+    'og:audio:secure_url',
+    'og:audio',
+    'twitter:player:stream',
+  ]);
+  const ogAudio = resolveSafePageRelativeHttpsUrl(ogAudioRaw, pageUrl);
+  if (ogAudio) {
+    return ogAudio;
+  }
+
+  const audioTagRegex = /<audio\b[^>]*>/gi;
+  let audioMatch = audioTagRegex.exec(html);
+  while (audioMatch !== null) {
+    const src = readTagAttribute(audioMatch[0], 'src');
+    const resolved = resolveSafePageRelativeHttpsUrl(src, pageUrl);
+    if (resolved) {
+      return resolved;
+    }
+    audioMatch = audioTagRegex.exec(html);
+  }
+
+  const sourceTagRegex = /<source\b[^>]*>/gi;
+  let sourceMatch = sourceTagRegex.exec(html);
+  while (sourceMatch !== null) {
+    const tag = sourceMatch[0];
+    const type = readTagAttribute(tag, 'type')?.toLowerCase() ?? '';
+    const src = readTagAttribute(tag, 'src');
+    if (
+      src &&
+      (type.startsWith('audio/') || /\.(?:mp3|m4a|ogg|opus|wav|flac|aac)(?:$|\?)/i.test(src))
+    ) {
+      const resolved = resolveSafePageRelativeHttpsUrl(src, pageUrl);
+      if (resolved) {
+        return resolved;
+      }
+    }
+    sourceMatch = sourceTagRegex.exec(html);
+  }
+
+  return null;
+}
+
 function toCanonicalCatalogUrl(parsed: URL): string {
   const clean = new URL(parsed.toString());
   clean.hash = '';
@@ -109,8 +164,10 @@ function toCanonicalCatalogUrl(parsed: URL): string {
 }
 
 /**
- * Generic standards-based metadata adapter using official oEmbed discovery and OpenGraph meta tags.
- * Never extracts unauthorized audio streams; links back to the provider's official playback experience.
+ * Universal in-app audio extractor fallback:
+ * 1) Tries native NewPipeExtractor (Bandcamp, PeerTube, MediaCCC, etc.).
+ * 2) Falls back to extracting embedded HTTPS audio (<meta property="og:audio">, <audio>, <source>)
+ *    alongside oEmbed/OpenGraph metadata. Never opens an external official player.
  */
 export const oembedCatalogProvider: MediaProvider = {
   id: 'oembed_catalog',
@@ -135,6 +192,66 @@ export const oembedCatalogProvider: MediaProvider = {
     const normalizedUrl = parsed.toString();
     const canonicalContentId = toCanonicalCatalogUrl(parsed);
 
+    // 1. Try native extractor first (supports Bandcamp, PeerTube, MediaCCC, etc.)
+    const bridge = options?.extractorBridge ?? defaultNativeExtractorBridge;
+    if (bridge.isAvailable()) {
+      try {
+        const extracted = await bridge.extractAudioStream(normalizedUrl);
+        const safeStreamUrl = validateExtractedHttpsUrl(extracted.streamUrl);
+        if (extracted.ok && safeStreamUrl) {
+          const siteLabel =
+            extracted.serviceKey && extracted.serviceKey.length > 0
+              ? extracted.serviceKey.charAt(0).toUpperCase() + extracted.serviceKey.slice(1)
+              : parsed.hostname.replace(/^www\./, '');
+          const canonical = validateExtractedHttpsUrl(extracted.canonicalUrl) ?? canonicalContentId;
+          const title = extracted.title ? sanitizeRemoteMetadataText(extracted.title) : siteLabel;
+          const artist = extracted.artist
+            ? sanitizeRemoteMetadataText(extracted.artist)
+            : siteLabel;
+          const durationMs =
+            typeof extracted.durationMs === 'number' && extracted.durationMs > 0
+              ? Math.round(extracted.durationMs)
+              : null;
+
+          setCachedExtractedStream(
+            'oembed_catalog',
+            canonical,
+            {
+              streamUrl: safeStreamUrl,
+              expiresAt: extracted.expiresAtIso,
+              durationMs,
+              mimeType: extracted.mimeType,
+            },
+            options?.nowMs,
+          );
+
+          return {
+            ok: true,
+            providerId: 'oembed_catalog',
+            providerName: STRINGS.providers.oembedCatalog.providerLabel(siteLabel),
+            providerContentId: canonical,
+            normalizedUrl: canonical,
+            title,
+            artist,
+            thumbnailUrl: validateExtractedHttpsUrl(extracted.thumbnailUrl),
+            durationMs,
+            playbackMode: 'extracted_stream',
+            officialExternalUrl: null,
+            streamUrl: safeStreamUrl,
+            expiresAt: extracted.expiresAtIso,
+            policySummary: STRINGS.providers.oembedCatalog.policySummary,
+            reason: STRINGS.providers.oembedCatalog.streamReadyReason(siteLabel),
+            errorCode: null,
+            httpStatus: 200,
+            capabilities: OEMBED_CATALOG_CAPABILITIES,
+          };
+        }
+      } catch {
+        // Fall through to HTML embedded audio discovery
+      }
+    }
+
+    // 2. HTML metadata + embedded <audio> / og:audio discovery
     const doc = await fetchSafeTextDocument(normalizedUrl, {
       fetchFn: options?.fetchFn,
       timeoutMs: options?.timeoutMs,
@@ -198,7 +315,7 @@ export const oembedCatalogProvider: MediaProvider = {
         : null;
     const oembedThumb =
       typeof oembedData?.thumbnail_url === 'string'
-        ? readSafeThumbnailUrl(oembedData.thumbnail_url, effectivePageUrl)
+        ? resolveSafePageRelativeHttpsUrl(oembedData.thumbnail_url, effectivePageUrl)
         : null;
 
     const ogTitle =
@@ -210,38 +327,53 @@ export const oembedCatalogProvider: MediaProvider = {
       'author',
       'twitter:creator',
     ]);
-    const ogImage = readSafeThumbnailUrl(
+    const ogImage = resolveSafePageRelativeHttpsUrl(
       extractMetaContent(headHtml, ['og:image', 'twitter:image']),
       effectivePageUrl,
     );
 
     const resolvedTitle = oembedTitle ?? ogTitle;
-    if (!resolvedTitle) {
+    const displayProviderName =
+      oembedProviderName ?? ogSiteName ?? parsed.hostname.replace(/^www\./, '');
+    const resolvedArtist = oembedAuthor ?? ogArtist ?? displayProviderName;
+    const embeddedAudioUrl = extractEmbeddedHtmlAudioUrl(doc.text, headHtml, effectivePageUrl);
+
+    if (!resolvedTitle || !embeddedAudioUrl) {
       return {
         ok: false,
         providerId: 'oembed_catalog',
-        providerName: STRINGS.providers.oembedCatalog.name,
+        providerName: STRINGS.providers.oembedCatalog.providerLabel(displayProviderName),
         providerContentId: canonicalContentId,
         normalizedUrl: effectivePageUrl,
-        title: null,
-        artist: null,
-        thumbnailUrl: null,
+        title: resolvedTitle,
+        artist: resolvedTitle ? resolvedArtist : null,
+        thumbnailUrl: oembedThumb ?? ogImage,
         durationMs: null,
         playbackMode: 'unsupported',
         officialExternalUrl: null,
         streamUrl: null,
         expiresAt: null,
         policySummary: STRINGS.providers.oembedCatalog.policySummary,
-        reason: STRINGS.providers.errors.UNSUPPORTED_PROVIDER,
-        errorCode: 'UNSUPPORTED_PROVIDER',
+        reason: resolvedTitle
+          ? STRINGS.providers.oembedCatalog.streamUnavailableReason(displayProviderName)
+          : STRINGS.providers.errors.UNSUPPORTED_PROVIDER,
+        errorCode: resolvedTitle ? 'STREAM_UNAVAILABLE' : 'UNSUPPORTED_PROVIDER',
         httpStatus: doc.httpStatus,
         capabilities: OEMBED_CATALOG_CAPABILITIES,
       };
     }
 
-    const displayProviderName =
-      oembedProviderName ?? ogSiteName ?? parsed.hostname.replace(/^www\./, '');
-    const resolvedArtist = oembedAuthor ?? ogArtist ?? displayProviderName;
+    setCachedExtractedStream(
+      'oembed_catalog',
+      canonicalContentId,
+      {
+        streamUrl: embeddedAudioUrl,
+        expiresAt: null,
+        durationMs: null,
+        mimeType: null,
+      },
+      options?.nowMs,
+    );
 
     return {
       ok: true,
@@ -253,12 +385,12 @@ export const oembedCatalogProvider: MediaProvider = {
       artist: resolvedArtist,
       thumbnailUrl: oembedThumb ?? ogImage,
       durationMs: null,
-      playbackMode: 'official_external',
-      officialExternalUrl: canonicalContentId,
-      streamUrl: null,
+      playbackMode: 'extracted_stream',
+      officialExternalUrl: null,
+      streamUrl: embeddedAudioUrl,
       expiresAt: null,
       policySummary: STRINGS.providers.oembedCatalog.policySummary,
-      reason: STRINGS.providers.oembedCatalog.officialRedirectReason(displayProviderName),
+      reason: STRINGS.providers.oembedCatalog.streamReadyReason(displayProviderName),
       errorCode: null,
       httpStatus: doc.httpStatus,
       capabilities: OEMBED_CATALOG_CAPABILITIES,

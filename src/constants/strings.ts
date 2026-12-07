@@ -32,8 +32,7 @@ export const STRINGS = {
     openCatalogSearchInput: 'Açık müzik kataloglarında ara',
     openCatalogSearchButton: 'Açık katalog aramasını başlat',
     openCatalogSourceFilter: (label: string) => `Katalog kaynağı: ${label}`,
-    playAuthorizedStreamButton: 'İzinli doğrudan ses akışını oynat',
-    openOfficialProviderButton: 'İçeriği resmî uygulamada aç',
+    playAuthorizedStreamButton: 'Parçayı uygulama içi oynatıcıda çal',
     trackRow: (title: string, artist: string) => `${title}, ${artist}`,
     playPauseButton: (playing: boolean) => (playing ? 'Oynatmayı duraklat' : 'Oynatmayı başlat'),
     previousTrackButton: 'Önceki parça',
@@ -127,91 +126,98 @@ export const STRINGS = {
         : `${imported} ses dosyası kütüphaneye eklendi.`,
     importNone: 'Seçilen dosyalardan uygun bir ses dosyası içe aktarılamadı.',
     scanSuccess: (saved: number) => `Tarama tamamlandı: ${saved} yerel ses kaydı güncellendi.`,
-    urlPolicyTitle: 'Ortak Kaynak Bağlantısı İncele (HTTPS)',
+    urlPolicyTitle: 'Bağlantıdan Ses Çek ve Çal (HTTPS)',
     urlPolicyDescription:
-      'YouTube, SoundCloud, Dailymotion, Audius, Internet Archive, RSS/Podcast, doğrudan HTTPS ses ve oEmbed/OpenGraph destekli bağlantılardan meta veri çekip kütüphanenize ekleyebilirsiniz.',
-    urlInputPlaceholder: 'https://... parça, video, podcast veya ses bağlantısı yapıştırın',
-    resolveUrlButton: 'Bağlantıyı İncele',
-    resolvingUrlButton: 'İnceleniyor...',
-    playStreamButton: 'Akışı Oynat',
-    openOfficialAppButton: 'Resmî Uygulamada Aç',
+      'YouTube, Dailymotion, SoundCloud, Bandcamp, PeerTube, Audius, Internet Archive, RSS/Podcast ve doğrudan HTTPS ses bağlantılarından sesi çıkarıp doğrudan OmniMusic oynatıcısında çalabilirsiniz.',
+    urlInputPlaceholder:
+      'https://... YouTube, Dailymotion, SoundCloud veya ses bağlantısı yapıştırın',
+    resolveUrlButton: 'Sesi Çözümle',
+    resolvingUrlButton: 'Ses Çözümleniyor...',
+    playStreamButton: 'Oynatıcıda Çal',
     saveToLibraryButton: 'Kütüphaneye Kaydet',
     saveAllToLibraryButton: (count: number) => `Tümünü Kütüphaneye Kaydet (${count})`,
     catalogTrackSaved: (title: string) => `"${title}" kütüphaneye kaydedildi.`,
     catalogTracksSaved: (count: number) => `${count} parça kütüphaneye kaydedildi.`,
     feedEpisodesTitle: (count: number) => `Bulunan Parçalar / Bölümler (${count})`,
-    openOfficialFailed: 'Resmî uygulama veya tarayıcı bağlantısı açılamadı.',
-    supportedProvidersLabel: 'Desteklenen adaptörler:',
-    openCatalogTitle: 'Açık Müzik Kataloglarında Ara (Audius & Archive.org)',
+    streamPlayFailed: 'Bu parça için ses akışı çıkarılamadı. Lütfen tekrar deneyin.',
+    supportedProvidersLabel: 'Desteklenen kaynaklar:',
+    openCatalogTitle: 'Platformlarda Ara ve Doğrudan Çal',
     openCatalogDescription:
-      'Resmî açık müzik API’lerinden doğrudan arama yapın; bulunan parçaları arka planda oynatın veya kütüphanenize kaydedin.',
-    openCatalogPlaceholder: 'Sanatçı, albüm veya parça ara (Audius / Internet Archive)...',
-    openCatalogSearchButton: 'Katalogda Ara',
+      'YouTube, Dailymotion, SoundCloud, Audius ve Archive.org üzerinde arama yapın; bulunan parçaların sesini çekip doğrudan OmniMusic oynatıcısında çalın veya kütüphanenize kaydedin.',
+    openCatalogPlaceholder:
+      'Sanatçı, albüm veya parça ara (YouTube, Dailymotion, SoundCloud...)...',
+    openCatalogSearchButton: 'Platformlarda Ara',
     openCatalogSearchingButton: 'Aranıyor...',
-    openCatalogEmpty: 'Açık kataloglarda eşleşen oynatılabilir parça bulunamadı.',
+    openCatalogEmpty: 'Seçilen platformlarda eşleşen oynatılabilir ses bulunamadı.',
     openCatalogSources: {
       all: 'Tümü',
+      youtube_official: 'YouTube',
+      dailymotion_official: 'Dailymotion',
+      soundcloud_official: 'SoundCloud',
       audius_official: 'Audius',
       internet_archive: 'Archive.org',
     },
   },
   providers: {
     modeBadges: {
-      authorized_stream: 'İzinli Doğrudan Akış',
-      official_external: 'Resmî Oynatıcı Yönlendirmesi',
+      authorized_stream: 'Doğrudan Ses Akışı',
+      extracted_stream: 'Uygulama İçi Ses Akışı',
       unsupported: 'Desteklenmiyor',
       local_file: 'Yerel Dosya',
     },
     capabilityLabels: {
       metadata: 'Meta Veri',
-      officialPlayback: 'Resmî Uygulama',
-      directStream: 'Doğrudan Akış',
-      noDownload: 'İndirme Yok',
-      authRequired: 'Resmî API İzni Gerekli',
+      directStream: 'Uygulama İçi Oynatma',
+      noDownload: 'Canlı Akış',
+      authRequired: 'Hesap Gerekli',
     },
-    expiresAtLabel: (iso: string) => `Geçerlilik sonu: ${iso.replace('T', ' ').slice(0, 16)} UTC`,
+    expiresAtLabel: (iso: string) => `Akış geçerliliği: ${iso.replace('T', ' ').slice(0, 16)} UTC`,
     directAudio: {
-      name: 'İzinli Doğrudan Ses URL',
+      name: 'Doğrudan Ses URL',
       fallbackTitle: 'Doğrudan Ses Akışı',
       policySummary:
-        'Yalnızca kullanıcının erişim izni bulunan herkese açık HTTPS ses akışları geçici oturumda oynatılır; dosya indirilmez ve geçici URL veritabanına kaydedilmez.',
+        'Herkese açık HTTPS ses akışları doğrudan OmniMusic oynatıcısında çalınır; geçici/imzalı URL veritabanına kaydedilmez.',
     },
     youtube: {
-      name: 'YouTube (Resmî Yönlendirme)',
-      fallbackTitle: (videoId: string) => `YouTube İçeriği (${videoId})`,
+      name: 'YouTube (Ses Extractor)',
+      fallbackTitle: (videoId: string) => `YouTube Ses (${videoId})`,
       policySummary:
-        'YouTube kullanım koşulları gereği ses ayrıştırma, indirme, önbellekleme veya arka plan oynatma yapılmaz; parça meta verisi kütüphaneye kaydedilebilir.',
-      officialRedirectReason:
-        'Bu içerik yalnızca sağlayıcının resmî YouTube oynatıcısında veya uygulamasında açılabilir.',
+        'YouTube bağlantılarından ses akışı cihaz üzerinde çıkarılır ve doğrudan OmniMusic oynatıcısında arka planda çalınır.',
+      streamReadyReason: 'Ses akışı çıkarıldı; OmniMusic oynatıcısında çalmaya hazır.',
+      extractorUnavailableReason:
+        'YouTube ses çıkarıcı yalnızca Android Development Build / APK kurulumunda çalışır.',
+      streamUnavailableReason: 'Bu YouTube bağlantısından oynatılabilir ses akışı alınamadı.',
       invalidVideoReason: 'Geçerli bir YouTube video bağlantısı tespit edilemedi.',
     },
     soundcloud: {
-      name: 'SoundCloud (Resmî Yönlendirme)',
+      name: 'SoundCloud (Ses Extractor)',
       policySummary:
-        'SoundCloud meta verisi oEmbed ile çekilip kütüphaneye kaydedilebilir; oynatma sağlayıcının resmî oynatıcısında yapılır.',
-      officialRedirectReason:
-        'Bu içerik yalnızca sağlayıcının resmî SoundCloud oynatıcısında veya uygulamasında açılabilir.',
+        'SoundCloud parçalarından ses akışı cihaz üzerinde çıkarılır ve doğrudan OmniMusic oynatıcısında çalınır.',
+      streamReadyReason: 'SoundCloud ses akışı çıkarıldı; OmniMusic oynatıcısında çalmaya hazır.',
+      extractorUnavailableReason:
+        'SoundCloud ses çıkarıcı yalnızca Android Development Build / APK kurulumunda çalışır.',
+      streamUnavailableReason: 'Bu SoundCloud bağlantısından oynatılabilir ses akışı alınamadı.',
       invalidTrackReason: 'Geçerli bir SoundCloud parça bağlantısı tespit edilemedi.',
     },
     dailymotion: {
-      name: 'Dailymotion (Resmî Yönlendirme)',
-      fallbackTitle: (videoId: string) => `Dailymotion İçeriği (${videoId})`,
+      name: 'Dailymotion (Ses Extractor)',
+      fallbackTitle: (videoId: string) => `Dailymotion Ses (${videoId})`,
       policySummary:
-        'Dailymotion meta verisi oEmbed ile çekilip kütüphaneye kaydedilebilir; ses ayrıştırma veya indirme yapılmaz.',
-      officialRedirectReason:
-        'Bu içerik yalnızca sağlayıcının resmî Dailymotion oynatıcısında veya uygulamasında açılabilir.',
+        'Dailymotion bağlantılarından HLS/ses akışı cihaz üzerinde çıkarılır ve doğrudan OmniMusic oynatıcısında çalınır.',
+      streamReadyReason: 'Dailymotion ses akışı çıkarıldı; OmniMusic oynatıcısında çalmaya hazır.',
+      streamUnavailableReason: 'Bu Dailymotion bağlantısından oynatılabilir ses akışı alınamadı.',
       invalidVideoReason: 'Geçerli bir Dailymotion video bağlantısı tespit edilemedi.',
     },
     audius: {
-      name: 'Audius (Resmî Açık API)',
+      name: 'Audius (Açık API)',
       policySummary:
-        'Audius resmî açık REST API’si üzerinden kamuya açık parçalar uygulama içinde arka planda oynatılabilir ve katalog kimliği kütüphaneye kaydedilebilir.',
-      invalidTrackReason: 'Audius resmî API’sinden geçerli bir parça kaydı alınamadı.',
+        'Audius açık REST API’si üzerinden kamuya açık parçalar uygulama içinde arka planda oynatılabilir ve kütüphaneye kaydedilebilir.',
+      invalidTrackReason: 'Audius API’sinden geçerli bir parça kaydı alınamadı.',
     },
     internetArchive: {
       name: 'Internet Archive (Açık Katalog)',
       policySummary:
-        'Internet Archive açık lisanslı/kamu malı ses kayıtları resmî JSON API üzerinden doğrudan oynatılabilir ve kütüphaneye eklenebilir.',
+        'Internet Archive açık lisanslı/kamu malı ses kayıtları JSON API üzerinden doğrudan oynatılabilir ve kütüphaneye eklenebilir.',
       invalidItemReason: 'Geçerli bir Internet Archive kayıt bağlantısı tespit edilemedi.',
       noAudioFilesReason:
         'Bu Internet Archive kaydında oynatılabilir herkese açık ses dosyası bulunamadı.',
@@ -223,30 +229,34 @@ export const STRINGS = {
       noAudioItemsReason: 'Bu RSS/XML bağlantısında geçerli HTTPS ses bölümü bulunamadı.',
     },
     oembedCatalog: {
-      name: 'Ortak oEmbed / OpenGraph Katalog',
-      providerLabel: (site: string) => `${site} (oEmbed / OpenGraph)`,
+      name: 'Evrensel Ses Extractor (Bandcamp / PeerTube / Web)',
+      providerLabel: (site: string) => `${site} (Ses Extractor)`,
       policySummary:
-        'Standart oEmbed veya OpenGraph meta etiketleri okunarak parça bilgisi kütüphaneye eklenir; oynatma sağlayıcının resmî sayfasında açılır.',
-      officialRedirectReason: (site: string) =>
-        `Meta veri çekildi. İçerik ${site} sağlayıcısının resmî oynatıcısında veya sayfasında açılabilir.`,
+        'Bandcamp, PeerTube, MediaCCC ve gömülü HTTPS ses içeren sayfalardan ses akışı çıkarılarak OmniMusic oynatıcısında çalınır.',
+      streamReadyReason: (site: string) =>
+        `${site} kaynağından ses akışı çıkarıldı; OmniMusic oynatıcısında çalmaya hazır.`,
+      streamUnavailableReason: (site: string) =>
+        `${site} sayfasında OmniMusic oynatıcısında çalınabilecek doğrudan ses akışı bulunamadı.`,
     },
     unsupported: {
       name: 'Desteklenmeyen Kaynak',
       policySummary:
-        'Her medya sağlayıcısı yalnızca resmî API/SDK ve kullanım koşullarına uygun ayrı adaptörlerle desteklenir.',
+        'Bu bağlantıdan uygulama içi oynatıcıda çalıştırılabilecek geçerli bir HTTPS ses akışı çıkarılamadı.',
     },
     errors: {
-      EMPTY_URL: 'Lütfen incelemek için geçerli bir HTTPS bağlantısı girin.',
+      EMPTY_URL: 'Lütfen çözümlemek için geçerli bir HTTPS bağlantısı girin.',
       INVALID_URL: 'Geçersiz bağlantı biçimi. Lütfen tam bir HTTPS URL yapıştırın.',
       INSECURE_URL: 'Güvenlik nedeniyle yalnızca standart HTTPS bağlantıları kabul edilir.',
       BLOCKED_HOST:
         'Yerel ağ veya IP adreslerine yönlenen bağlantılar güvenlik nedeniyle reddedildi.',
-      URL_EXPIRED: 'Bağlantının süresi dolmuş. Lütfen tekrar deneyin.',
-      UNSUPPORTED_PROVIDER:
-        'Bu bağlantı için uygulama içi oynatma desteklenmiyor; yalnızca izinli adaptörler kullanılabilir.',
+      URL_EXPIRED: 'Ses akış bağlantısının süresi dolmuş. Lütfen tekrar deneyin.',
+      UNSUPPORTED_PROVIDER: 'Bu bağlantı için uygulama içi ses akışı çıkarılamadı.',
       UNSUPPORTED_FORMAT: 'Dosya biçimi desteklenmiyor.',
-      METADATA_UNAVAILABLE: 'Meta veri şu anda alınamadı; resmî bağlantı yine de açılabilir.',
-      TIMEOUT_OR_OFFLINE: 'Ağ zaman aşımı veya çevrimdışı durum nedeniyle meta veri alınamadı.',
+      METADATA_UNAVAILABLE: 'Parça bilgisi veya ses akışı alınamadı.',
+      STREAM_UNAVAILABLE: 'Bu bağlantıdan oynatılabilir ses akışı çıkarılamadı.',
+      EXTRACTOR_UNAVAILABLE:
+        'Yerel ses çıkarıcı modülü bu derlemede kullanılamıyor (Android APK / Development Build gerekir).',
+      TIMEOUT_OR_OFFLINE: 'Ağ zaman aşımı veya çevrimdışı durum nedeniyle ses akışı alınamadı.',
     },
   },
   library: {
@@ -327,6 +337,7 @@ export const STRINGS = {
     playingStatus: 'Çalıyor',
     pausedStatus: 'Duraklatıldı',
     loadingStatus: 'Yükleniyor',
+    resolvingStreamStatus: 'Ses akışı çıkarılıyor...',
     nowPlayingTitle: 'Şimdi Çalınıyor',
     queueTitle: 'Oynatma Sırası',
     queueCount: (current: number, total: number) => `${current} / ${total}`,

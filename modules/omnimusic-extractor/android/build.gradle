@@ -1,0 +1,31 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.omnimusic.extractor'
+version = '0.1.0'
+
+android {
+  namespace "com.omnimusic.extractor"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+
+  compileOptions {
+    coreLibraryDesugaringEnabled true
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
+
+dependencies {
+  coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
+  implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
+  implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20250107'
+}

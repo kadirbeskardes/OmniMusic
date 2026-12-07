@@ -1,5 +1,6 @@
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
+import { withExtractorAndroidConfig } from './plugins/withExtractorAndroidConfig';
 import { withGradleWrapperVersion } from './plugins/withGradleWrapperVersion';
 
 type AppVariant = 'test' | 'production';
@@ -35,73 +36,75 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const variant = resolveVariant();
   const isProduction = variant === 'production';
 
-  return withGradleWrapperVersion({
-    ...config,
-    name: isProduction ? 'OmniMusic' : 'OmniMusic Test',
-    slug: 'omnimusic',
-    version: resolveVersionName(isProduction),
-    orientation: 'portrait',
-    icon: './assets/icon.png',
-    userInterfaceStyle: 'dark',
-    backgroundColor: '#0B0D12',
-    scheme: isProduction ? 'omnimusic' : 'omnimusic-test',
-    android: {
-      package: isProduction ? 'com.omnimusic.app' : 'com.omnimusic.app.dev',
-      versionCode: resolveAndroidVersionCode(isProduction),
-      adaptiveIcon: {
-        backgroundColor: '#0B0D12',
-        foregroundImage: './assets/android-icon-foreground.png',
-        backgroundImage: './assets/android-icon-background.png',
-        monochromeImage: './assets/android-icon-monochrome.png',
-      },
-      blockedPermissions: [
-        'android.permission.RECORD_AUDIO',
-        'android.permission.SYSTEM_ALERT_WINDOW',
-      ],
-      predictiveBackGestureEnabled: false,
-    },
-    web: {
-      favicon: './assets/favicon.png',
-    },
-    plugins: [
-      ...(isProduction ? [] : ['expo-dev-client']),
-      'expo-sqlite',
-      [
-        'expo-media-library',
-        {
-          granularPermissions: ['audio'],
-          isAccessMediaLocationEnabled: false,
-        },
-      ],
-      [
-        'expo-audio',
-        {
-          microphonePermission: false,
-          recordAudioAndroid: false,
-          enableBackgroundPlayback: true,
-          enableBackgroundRecording: false,
-        },
-      ],
-      [
-        'expo-splash-screen',
-        {
-          image: './assets/splash-icon.png',
-          imageWidth: 200,
-          resizeMode: 'contain',
+  return withExtractorAndroidConfig(
+    withGradleWrapperVersion({
+      ...config,
+      name: isProduction ? 'OmniMusic' : 'OmniMusic Test',
+      slug: 'omnimusic',
+      version: resolveVersionName(isProduction),
+      orientation: 'portrait',
+      icon: './assets/icon.png',
+      userInterfaceStyle: 'dark',
+      backgroundColor: '#0B0D12',
+      scheme: isProduction ? 'omnimusic' : 'omnimusic-test',
+      android: {
+        package: isProduction ? 'com.omnimusic.app' : 'com.omnimusic.app.dev',
+        versionCode: resolveAndroidVersionCode(isProduction),
+        adaptiveIcon: {
           backgroundColor: '#0B0D12',
+          foregroundImage: './assets/android-icon-foreground.png',
+          backgroundImage: './assets/android-icon-background.png',
+          monochromeImage: './assets/android-icon-monochrome.png',
         },
-      ],
-      [
-        'expo-build-properties',
-        {
-          android: {
-            minSdkVersion: 24,
+        blockedPermissions: [
+          'android.permission.RECORD_AUDIO',
+          'android.permission.SYSTEM_ALERT_WINDOW',
+        ],
+        predictiveBackGestureEnabled: false,
+      },
+      web: {
+        favicon: './assets/favicon.png',
+      },
+      plugins: [
+        ...(isProduction ? [] : ['expo-dev-client']),
+        'expo-sqlite',
+        [
+          'expo-media-library',
+          {
+            granularPermissions: ['audio'],
+            isAccessMediaLocationEnabled: false,
           },
-        },
+        ],
+        [
+          'expo-audio',
+          {
+            microphonePermission: false,
+            recordAudioAndroid: false,
+            enableBackgroundPlayback: true,
+            enableBackgroundRecording: false,
+          },
+        ],
+        [
+          'expo-splash-screen',
+          {
+            image: './assets/splash-icon.png',
+            imageWidth: 200,
+            resizeMode: 'contain',
+            backgroundColor: '#0B0D12',
+          },
+        ],
+        [
+          'expo-build-properties',
+          {
+            android: {
+              minSdkVersion: 24,
+            },
+          },
+        ],
       ],
-    ],
-    extra: {
-      appVariant: variant,
-    },
-  });
+      extra: {
+        appVariant: variant,
+      },
+    }),
+  );
 };

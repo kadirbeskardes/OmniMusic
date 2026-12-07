@@ -14,6 +14,7 @@ export function MiniPlayerBar() {
 
   const currentTrack = usePlaybackStore((state) => state.currentTrack);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
+  const isResolvingStream = usePlaybackStore((state) => state.isResolvingStream);
   const positionMs = usePlaybackStore((state) => state.positionMs);
   const durationMs = usePlaybackStore((state) => state.durationMs);
   const queue = usePlaybackStore((state) => state.queue);
@@ -72,7 +73,9 @@ export function MiniPlayerBar() {
                 {currentTrack.title}
               </Text>
               <Text style={styles.subtitle} numberOfLines={1}>
-                {`${artistText} · ${timeText}`}
+                {isResolvingStream
+                  ? `${artistText} · ${STRINGS.player.resolvingStreamStatus}`
+                  : `${artistText} · ${timeText}`}
               </Text>
             </Pressable>
 

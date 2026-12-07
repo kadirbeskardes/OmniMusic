@@ -11,7 +11,7 @@ export type RemoteCatalogProviderId =
 
 export type TrackProviderId = LocalProviderId | RemoteCatalogProviderId | 'direct_audio_url';
 
-export type PlaybackMode = 'local_file' | 'authorized_stream' | 'official_external';
+export type PlaybackMode = 'local_file' | 'authorized_stream' | 'extracted_stream';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 

@@ -1,4 +1,3 @@
-import { Linking } from 'react-native';
 import { create } from 'zustand';
 
 import { STRINGS } from '@/constants/strings';
@@ -6,10 +5,11 @@ import { runWithDatabase } from '@/database/client';
 import { getSetting, setSetting } from '@/database/settingsRepository';
 import { recordPlayHistory, updateTrackDurationIfMissing } from '@/database/trackRepository';
 import {
-  resolveTrackOfficialExternalUrl,
+  isTrackPlayableInApp,
+  resolvePlayableStreamForTrackAsync,
   resolveTrackStreamUrl,
+  type TrackStreamResolutionOptions,
 } from '@/providers/catalogTrackMapper';
-import { parseAndValidateHttpsUrl } from '@/providers/urlSecurity';
 import {
   localPlaybackService,
   type PlaybackStatusPayload,
@@ -22,6 +22,8 @@ import type { RepeatMode, Track } from '@/types/music';
 export const PLAYBACK_REPEAT_MODE_KEY = 'playback.repeatMode';
 export const PLAYBACK_SHUFFLE_ENABLED_KEY = 'playback.shuffleEnabled';
 
+type NativeQueueMode = 'full' | 'single_lazy';
+
 interface PlaybackState {
   readonly originalQueue: readonly Track[];
   readonly queue: readonly Track[];
@@ -29,14 +31,22 @@ interface PlaybackState {
   readonly currentTrack: Track | null;
   readonly isPlaying: boolean;
   readonly isLoaded: boolean;
+  readonly isResolvingStream: boolean;
   readonly positionMs: number;
   readonly durationMs: number;
   readonly isShuffleEnabled: boolean;
   readonly repeatMode: RepeatMode;
   readonly errorMessage: string | null;
   readonly loadPlaybackSettings: () => Promise<void>;
-  readonly playTrack: (track: Track, queue?: readonly Track[]) => Promise<void>;
-  readonly playFromQueueIndex: (index: number) => Promise<void>;
+  readonly playTrack: (
+    track: Track,
+    queue?: readonly Track[],
+    options?: TrackStreamResolutionOptions,
+  ) => Promise<void>;
+  readonly playFromQueueIndex: (
+    index: number,
+    options?: TrackStreamResolutionOptions,
+  ) => Promise<void>;
   readonly addToQueue: (track: Track) => Promise<void>;
   readonly playNextInQueue: (track: Track) => Promise<void>;
   readonly removeFromQueue: (index: number) => Promise<void>;
@@ -53,10 +63,12 @@ interface PlaybackState {
 
 let syncedDurationTrackId: string | null = null;
 let activePlayRequestId = 0;
+let retriedErrorRequestId = -1;
 let hasFinishedCurrentTrack = false;
 let hasUserModifiedPlaybackMode = false;
+let nativeQueueMode: NativeQueueMode = 'full';
 
-function isExpiredStreamTrack(track: Track): boolean {
+function isExpiredAuthorizedStreamTrack(track: Track): boolean {
   if (track.playbackMode !== 'authorized_stream' || !track.expiresAt) {
     return false;
   }
@@ -64,29 +76,26 @@ function isExpiredStreamTrack(track: Track): boolean {
   return !Number.isNaN(expiresMs) && expiresMs <= Date.now();
 }
 
-function resolvePlayableUri(track: Track): string | null {
-  if (track.playbackMode === 'official_external') {
-    return null;
+function resolveImmediateUri(track: Track): string | null {
+  if (track.playbackMode === 'local_file') {
+    return track.localUri ?? null;
   }
-  if (track.playbackMode === 'authorized_stream') {
-    return resolveTrackStreamUrl(track);
-  }
-  return track.localUri ?? null;
+  return resolveTrackStreamUrl(track);
 }
 
 function getUnplayableTrackError(track: Track): string {
-  if (isExpiredStreamTrack(track)) {
+  if (isExpiredAuthorizedStreamTrack(track)) {
     return STRINGS.providers.errors.URL_EXPIRED;
   }
-  if (track.playbackMode === 'official_external') {
-    return STRINGS.searchAdd.openOfficialFailed;
+  if (track.playbackMode === 'extracted_stream') {
+    return STRINGS.searchAdd.streamPlayFailed;
   }
   return STRINGS.player.localFileMissing;
 }
 
-function toPlaybackItem(track: Track): PlaybackTrackMetadata {
+function toPlaybackItem(track: Track, explicitUri?: string): PlaybackTrackMetadata {
   return {
-    uri: resolvePlayableUri(track) ?? '',
+    uri: explicitUri ?? resolveImmediateUri(track) ?? '',
     title: track.title,
     artist: track.artist,
     album: track.album,
@@ -125,6 +134,17 @@ function parseRepeatMode(raw: string | null): RepeatMode | null {
   return null;
 }
 
+function toNativeRepeatMode(repeatMode: RepeatMode): RepeatMode {
+  if (nativeQueueMode === 'single_lazy') {
+    return repeatMode === 'one' ? 'one' : 'off';
+  }
+  return repeatMode;
+}
+
+function isPersistedLibraryTrack(track: Track): boolean {
+  return !track.id.startsWith('stream_') && track.providerId !== 'direct_audio_url';
+}
+
 async function persistPlaybackSetting(key: string, value: string): Promise<void> {
   try {
     await runWithDatabase((db) => setSetting(db, key, value));
@@ -134,7 +154,7 @@ async function persistPlaybackSetting(key: string, value: string): Promise<void>
 }
 
 async function persistPlayHistory(track: Track, requestId: number): Promise<void> {
-  if (track.id.startsWith('stream_') || track.providerId === 'direct_audio_url') {
+  if (!isPersistedLibraryTrack(track)) {
     return;
   }
   try {
@@ -147,13 +167,120 @@ async function persistPlayHistory(track: Track, requestId: number): Promise<void
   }
 }
 
+async function backfillTrackDuration(track: Track, durationMs: number | null): Promise<void> {
+  if (
+    !durationMs ||
+    durationMs <= 0 ||
+    track.durationMs !== null ||
+    !isPersistedLibraryTrack(track)
+  ) {
+    return;
+  }
+  if (syncedDurationTrackId === track.id) {
+    return;
+  }
+  syncedDurationTrackId = track.id;
+  try {
+    await runWithDatabase((db) => updateTrackDurationIfMissing(db, track.id, durationMs));
+    await useLibraryStore.getState().refreshLibraryData();
+  } catch {
+    // Non-fatal metadata backfill failure.
+  }
+}
+
+function prefetchNextTrackInBackground(
+  queue: readonly Track[],
+  currentIndex: number,
+  requestId: number,
+  options?: TrackStreamResolutionOptions,
+): void {
+  const nextTrack = queue[currentIndex + 1];
+  if (!nextTrack || nextTrack.playbackMode !== 'extracted_stream') {
+    return;
+  }
+  if (resolveImmediateUri(nextTrack)) {
+    return;
+  }
+  void resolvePlayableStreamForTrackAsync(nextTrack, options)
+    .then(() => {
+      if (requestId !== activePlayRequestId) {
+        return;
+      }
+    })
+    .catch(() => {
+      // Background prefetch failures are non-fatal; will retry on-demand when played.
+    });
+}
+
 export const usePlaybackStore = create<PlaybackState>((set, get) => {
+  const retryActiveExtractedTrack = async (track: Track, requestId: number) => {
+    set({ isResolvingStream: true, errorMessage: null });
+    const refreshed = await resolvePlayableStreamForTrackAsync(track, { forceRefresh: true });
+    if (requestId !== activePlayRequestId) {
+      return;
+    }
+    if (!refreshed.ok || !refreshed.uri) {
+      set({
+        isResolvingStream: false,
+        isPlaying: false,
+        errorMessage: refreshed.errorMessage ?? STRINGS.player.playbackFailed,
+      });
+      return;
+    }
+
+    const updatedTrack: Track = {
+      ...track,
+      streamUrl: refreshed.uri,
+      expiresAt: refreshed.expiresAt,
+      durationMs: refreshed.durationMs ?? track.durationMs,
+    };
+
+    const { queue, currentIndex, repeatMode } = get();
+    const nextQueue = queue.map((item, idx) => (idx === currentIndex ? updatedTrack : item));
+    nativeQueueMode = 'single_lazy';
+
+    set({
+      queue: nextQueue,
+      currentTrack: updatedTrack,
+      durationMs: updatedTrack.durationMs ?? get().durationMs,
+      isResolvingStream: false,
+      isPlaying: true,
+      errorMessage: null,
+    });
+
+    try {
+      await localPlaybackService.loadQueueAndPlay(
+        [toPlaybackItem(updatedTrack, refreshed.uri)],
+        0,
+        toNativeRepeatMode(repeatMode),
+      );
+    } catch {
+      if (requestId === activePlayRequestId) {
+        set({
+          isPlaying: false,
+          errorMessage: STRINGS.player.playbackFailed,
+        });
+      }
+    }
+  };
+
   const handleStatusUpdate = (status: PlaybackStatusPayload) => {
     const activeTrack = get().currentTrack;
     const durationMs =
       status.duration > 0 ? Math.round(status.duration * 1000) : (activeTrack?.durationMs ?? 0);
     const positionMs = Math.max(0, Math.round(status.currentTime * 1000));
     const hasError = Boolean(status.error);
+
+    if (
+      hasError &&
+      activeTrack &&
+      activeTrack.playbackMode === 'extracted_stream' &&
+      retriedErrorRequestId !== activePlayRequestId
+    ) {
+      retriedErrorRequestId = activePlayRequestId;
+      void retryActiveExtractedTrack(activeTrack, activePlayRequestId);
+      return;
+    }
 
     set({
       isPlaying: hasError ? false : status.playing,
@@ -163,28 +290,31 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       errorMessage: hasError ? STRINGS.player.playbackFailed : get().errorMessage,
     });
 
-    if (
-      activeTrack &&
-      activeTrack.playbackMode === 'local_file' &&
-      activeTrack.durationMs === null &&
-      durationMs > 0 &&
-      syncedDurationTrackId !== activeTrack.id
-    ) {
-      syncedDurationTrackId = activeTrack.id;
-      void runWithDatabase((db) => updateTrackDurationIfMissing(db, activeTrack.id, durationMs))
-        .then(() => useLibraryStore.getState().refreshLibraryData())
-        .catch(() => {
-          // Non-fatal metadata backfill failure.
-        });
+    if (activeTrack && activeTrack.durationMs === null && durationMs > 0) {
+      void backfillTrackDuration(activeTrack, durationMs);
     }
 
-    if (status.didJustFinish && activeTrack && get().repeatMode === 'off') {
-      hasFinishedCurrentTrack = true;
-      set({ isPlaying: false, positionMs: 0 });
+    if (status.didJustFinish && activeTrack) {
+      const { repeatMode, queue, currentIndex } = get();
+      if (nativeQueueMode === 'single_lazy' && repeatMode !== 'one') {
+        const hasMore = currentIndex + 1 < queue.length;
+        if (hasMore || (repeatMode === 'all' && queue.length > 0)) {
+          void get().playNext();
+          return;
+        }
+      }
+
+      if (repeatMode === 'off') {
+        hasFinishedCurrentTrack = true;
+        set({ isPlaying: false, positionMs: 0 });
+      }
     }
   };
 
   const handleTrackChanged = (event: PlaybackTrackChangedPayload) => {
+    if (nativeQueueMode !== 'full') {
+      return;
+    }
     const { queue, currentIndex, currentTrack } = get();
     const nextTrack = queue[event.currentIndex];
     if (!nextTrack) {
@@ -220,6 +350,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     currentTrack: null,
     isPlaying: false,
     isLoaded: false,
+    isResolvingStream: false,
     positionMs: 0,
     durationMs: 0,
     isShuffleEnabled: false,
@@ -249,32 +380,15 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         }));
 
         if (parsedRepeat) {
-          localPlaybackService.setRepeatMode(parsedRepeat);
+          localPlaybackService.setRepeatMode(toNativeRepeatMode(parsedRepeat));
         }
       } catch {
         // Non-fatal playback settings read failure.
       }
     },
 
-    playTrack: async (track, providedQueue) => {
-      if (track.playbackMode === 'official_external') {
-        const officialUrl = resolveTrackOfficialExternalUrl(track);
-        if (!officialUrl) {
-          set({ errorMessage: STRINGS.searchAdd.openOfficialFailed });
-          return;
-        }
-        try {
-          const safeUrl = parseAndValidateHttpsUrl(officialUrl).toString();
-          await Linking.openURL(safeUrl);
-          set({ errorMessage: null });
-          await persistPlayHistory(track, activePlayRequestId);
-        } catch {
-          set({ errorMessage: STRINGS.searchAdd.openOfficialFailed });
-        }
-        return;
-      }
-
-      if (!resolvePlayableUri(track)) {
+    playTrack: async (track, providedQueue, options) => {
+      if (!isTrackPlayableInApp(track)) {
         set({ errorMessage: getUnplayableTrackError(track) });
         return;
       }
@@ -282,7 +396,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       const requestId = ++activePlayRequestId;
       const validProvided =
         providedQueue && providedQueue.length > 0
-          ? providedQueue.filter((item) => Boolean(resolvePlayableUri(item)))
+          ? providedQueue.filter((item) => isTrackPlayableInApp(item))
           : [];
       const baseQueue = validProvided.some((item) => item.id === track.id)
         ? validProvided
@@ -296,6 +410,54 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       syncedDurationTrackId = null;
       hasFinishedCurrentTrack = false;
 
+      const immediateActiveUri = options?.forceRefresh ? null : resolveImmediateUri(track);
+      const allQueueImmediate =
+        Boolean(immediateActiveUri) &&
+        activeQueue.every((item) => Boolean(resolveImmediateUri(item)));
+
+      if (allQueueImmediate && immediateActiveUri) {
+        nativeQueueMode = 'full';
+
+        set({
+          originalQueue: baseQueue,
+          queue: activeQueue,
+          currentIndex: resolvedIndex,
+          currentTrack: track,
+          isPlaying: true,
+          isLoaded: false,
+          isResolvingStream: false,
+          positionMs: 0,
+          durationMs: track.durationMs ?? 0,
+          errorMessage: null,
+        });
+
+        try {
+          await localPlaybackService.loadQueueAndPlay(
+            activeQueue.map((item) => toPlaybackItem(item)),
+            resolvedIndex,
+            repeatMode,
+          );
+        } catch {
+          if (requestId === activePlayRequestId) {
+            set({
+              isPlaying: false,
+              errorMessage: STRINGS.player.playbackFailed,
+            });
+          }
+          return;
+        }
+
+        if (requestId !== activePlayRequestId) {
+          return;
+        }
+
+        await persistPlayHistory(track, requestId);
+        return;
+      }
+
+      // On-demand extraction / lazy mixed queue mode
+      nativeQueueMode = 'single_lazy';
+
       set({
         originalQueue: baseQueue,
         queue: activeQueue,
@@ -303,16 +465,58 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         currentTrack: track,
         isPlaying: true,
         isLoaded: false,
+        isResolvingStream: !immediateActiveUri,
         positionMs: 0,
         durationMs: track.durationMs ?? 0,
         errorMessage: null,
       });
 
+      const resolved = immediateActiveUri
+        ? {
+            ok: true,
+            uri: immediateActiveUri,
+            durationMs: track.durationMs,
+            expiresAt: track.expiresAt ?? null,
+            errorMessage: null,
+          }
+        : await resolvePlayableStreamForTrackAsync(track, options);
+
+      if (requestId !== activePlayRequestId) {
+        return;
+      }
+
+      if (!resolved.ok || !resolved.uri) {
+        set({
+          isResolvingStream: false,
+          isPlaying: false,
+          errorMessage: resolved.errorMessage ?? STRINGS.searchAdd.streamPlayFailed,
+        });
+        return;
+      }
+
+      const resolvedTrack: Track = {
+        ...track,
+        streamUrl: track.playbackMode === 'local_file' ? track.streamUrl : resolved.uri,
+        expiresAt: resolved.expiresAt ?? track.expiresAt,
+        durationMs: resolved.durationMs ?? track.durationMs,
+      };
+      const updatedQueue = activeQueue.map((item, idx) =>
+        idx === resolvedIndex ? resolvedTrack : item,
+      );
+
+      set({
+        queue: updatedQueue,
+        currentTrack: resolvedTrack,
+        isResolvingStream: false,
+        durationMs: resolvedTrack.durationMs ?? 0,
+        errorMessage: null,
+      });
+
       try {
         await localPlaybackService.loadQueueAndPlay(
-          activeQueue.map(toPlaybackItem),
-          resolvedIndex,
-          repeatMode,
+          [toPlaybackItem(resolvedTrack, resolved.uri)],
+          0,
+          toNativeRepeatMode(repeatMode),
         );
       } catch {
         if (requestId === activePlayRequestId) {
@@ -328,16 +532,20 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         return;
       }
 
-      await persistPlayHistory(track, requestId);
+      if (resolvedTrack.durationMs && track.durationMs === null) {
+        void backfillTrackDuration(track, resolvedTrack.durationMs);
+      }
+      prefetchNextTrackInBackground(updatedQueue, resolvedIndex, requestId, options);
+      await persistPlayHistory(resolvedTrack, requestId);
     },
 
-    playFromQueueIndex: async (index) => {
-      const { queue } = get();
+    playFromQueueIndex: async (index, options) => {
+      const { queue, repeatMode } = get();
       const targetTrack = queue[index];
       if (!targetTrack) {
         return;
       }
-      if (!resolvePlayableUri(targetTrack)) {
+      if (!isTrackPlayableInApp(targetTrack)) {
         set({ errorMessage: getUnplayableTrackError(targetTrack) });
         return;
       }
@@ -346,18 +554,93 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       syncedDurationTrackId = null;
       hasFinishedCurrentTrack = false;
 
+      const immediateUri = options?.forceRefresh ? null : resolveImmediateUri(targetTrack);
+
+      if (nativeQueueMode === 'full' && immediateUri) {
+        set({
+          currentIndex: index,
+          currentTrack: targetTrack,
+          isPlaying: true,
+          isLoaded: false,
+          isResolvingStream: false,
+          positionMs: 0,
+          durationMs: targetTrack.durationMs ?? 0,
+          errorMessage: null,
+        });
+
+        try {
+          localPlaybackService.skipToIndex(index, toPlaybackItem(targetTrack, immediateUri), true);
+        } catch {
+          if (requestId === activePlayRequestId) {
+            set({
+              isPlaying: false,
+              errorMessage: STRINGS.player.playbackFailed,
+            });
+          }
+          return;
+        }
+
+        await persistPlayHistory(targetTrack, requestId);
+        return;
+      }
+
+      nativeQueueMode = 'single_lazy';
       set({
         currentIndex: index,
         currentTrack: targetTrack,
         isPlaying: true,
         isLoaded: false,
+        isResolvingStream: !immediateUri,
         positionMs: 0,
         durationMs: targetTrack.durationMs ?? 0,
         errorMessage: null,
       });
 
+      const resolved = immediateUri
+        ? {
+            ok: true,
+            uri: immediateUri,
+            durationMs: targetTrack.durationMs,
+            expiresAt: targetTrack.expiresAt ?? null,
+            errorMessage: null,
+          }
+        : await resolvePlayableStreamForTrackAsync(targetTrack, options);
+
+      if (requestId !== activePlayRequestId) {
+        return;
+      }
+
+      if (!resolved.ok || !resolved.uri) {
+        set({
+          isResolvingStream: false,
+          isPlaying: false,
+          errorMessage: resolved.errorMessage ?? STRINGS.searchAdd.streamPlayFailed,
+        });
+        return;
+      }
+
+      const resolvedTrack: Track = {
+        ...targetTrack,
+        streamUrl: targetTrack.playbackMode === 'local_file' ? targetTrack.streamUrl : resolved.uri,
+        expiresAt: resolved.expiresAt ?? targetTrack.expiresAt,
+        durationMs: resolved.durationMs ?? targetTrack.durationMs,
+      };
+      const updatedQueue = get().queue.map((item, idx) => (idx === index ? resolvedTrack : item));
+
+      set({
+        queue: updatedQueue,
+        currentTrack: resolvedTrack,
+        isResolvingStream: false,
+        durationMs: resolvedTrack.durationMs ?? 0,
+        errorMessage: null,
+      });
+
       try {
-        localPlaybackService.skipToIndex(index, toPlaybackItem(targetTrack), true);
+        await localPlaybackService.loadQueueAndPlay(
+          [toPlaybackItem(resolvedTrack, resolved.uri)],
+          0,
+          toNativeRepeatMode(repeatMode),
+        );
       } catch {
         if (requestId === activePlayRequestId) {
           set({
@@ -368,11 +651,16 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         return;
       }
 
-      await persistPlayHistory(targetTrack, requestId);
+      if (requestId !== activePlayRequestId) {
+        return;
+      }
+
+      prefetchNextTrackInBackground(updatedQueue, index, requestId, options);
+      await persistPlayHistory(resolvedTrack, requestId);
     },
 
     addToQueue: async (track) => {
-      if (!resolvePlayableUri(track)) {
+      if (!isTrackPlayableInApp(track)) {
         set({ errorMessage: getUnplayableTrackError(track) });
         return;
       }
@@ -387,11 +675,17 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         queue: [...queue, track],
         originalQueue: [...originalQueue, track],
       });
-      localPlaybackService.appendToQueue(toPlaybackItem(track));
+
+      const immediateUri = resolveImmediateUri(track);
+      if (nativeQueueMode === 'full' && immediateUri) {
+        localPlaybackService.appendToQueue(toPlaybackItem(track, immediateUri));
+      } else {
+        nativeQueueMode = 'single_lazy';
+      }
     },
 
     playNextInQueue: async (track) => {
-      if (!resolvePlayableUri(track)) {
+      if (!isTrackPlayableInApp(track)) {
         set({ errorMessage: getUnplayableTrackError(track) });
         return;
       }
@@ -416,7 +710,13 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         queue: nextQueue,
         originalQueue: nextOriginalQueue,
       });
-      localPlaybackService.insertInQueue(toPlaybackItem(track), insertIndex);
+
+      const immediateUri = resolveImmediateUri(track);
+      if (nativeQueueMode === 'full' && immediateUri) {
+        localPlaybackService.insertInQueue(toPlaybackItem(track, immediateUri), insertIndex);
+      } else {
+        nativeQueueMode = 'single_lazy';
+      }
     },
 
     removeFromQueue: async (index) => {
@@ -431,6 +731,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         activePlayRequestId += 1;
         syncedDurationTrackId = null;
         hasFinishedCurrentTrack = false;
+        nativeQueueMode = 'full';
         set({
           originalQueue: [],
           queue: [],
@@ -438,6 +739,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
           currentTrack: null,
           isPlaying: false,
           isLoaded: false,
+          isResolvingStream: false,
           positionMs: 0,
           durationMs: 0,
         });
@@ -457,7 +759,9 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
           originalQueue: nextOriginalQueue,
           currentIndex: currentIndex - 1,
         });
-        localPlaybackService.removeFromQueue(index);
+        if (nativeQueueMode === 'full') {
+          localPlaybackService.removeFromQueue(index);
+        }
         return;
       }
 
@@ -466,7 +770,9 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
           queue: nextQueue,
           originalQueue: nextOriginalQueue,
         });
-        localPlaybackService.removeFromQueue(index);
+        if (nativeQueueMode === 'full') {
+          localPlaybackService.removeFromQueue(index);
+        }
         return;
       }
 
@@ -484,13 +790,19 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         durationMs: nextTrack?.durationMs ?? 0,
       });
 
-      localPlaybackService.removeFromQueue(index);
-      if (nextTrack) {
-        localPlaybackService.skipToIndex(nextIndex, toPlaybackItem(nextTrack), isPlaying);
-        if (isPlaying) {
-          const requestId = ++activePlayRequestId;
-          await persistPlayHistory(nextTrack, requestId);
+      if (nativeQueueMode === 'full') {
+        localPlaybackService.removeFromQueue(index);
+        if (nextTrack) {
+          localPlaybackService.skipToIndex(nextIndex, toPlaybackItem(nextTrack), isPlaying);
+          if (isPlaying) {
+            const requestId = ++activePlayRequestId;
+            await persistPlayHistory(nextTrack, requestId);
+          }
         }
+      } else if (nextTrack && isPlaying) {
+        await get().playFromQueueIndex(nextIndex);
+      } else {
+        localPlaybackService.pause();
       }
     },
 
@@ -528,16 +840,18 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         currentIndex: nextCurrentIndex,
       }));
 
-      localPlaybackService.syncQueueOrder(
-        nextQueue.map(toPlaybackItem),
-        nextCurrentIndex,
-        repeatMode,
-      );
+      if (nativeQueueMode === 'full') {
+        localPlaybackService.syncQueueOrder(
+          nextQueue.map((item) => toPlaybackItem(item)),
+          nextCurrentIndex,
+          repeatMode,
+        );
+      }
     },
 
     togglePlayPause: async () => {
-      const { currentTrack, isPlaying } = get();
-      if (!currentTrack) {
+      const { currentTrack, isPlaying, isResolvingStream } = get();
+      if (!currentTrack || isResolvingStream) {
         return;
       }
 
@@ -635,26 +949,35 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         currentIndex: nextIndex,
       });
 
-      localPlaybackService.syncQueueOrder(nextQueue.map(toPlaybackItem), nextIndex, repeatMode);
+      if (nativeQueueMode === 'full') {
+        localPlaybackService.syncQueueOrder(
+          nextQueue.map((item) => toPlaybackItem(item)),
+          nextIndex,
+          repeatMode,
+        );
+      }
     },
 
     cycleRepeatMode: () => {
       hasUserModifiedPlaybackMode = true;
       const nextMode = nextRepeatMode(get().repeatMode);
       set({ repeatMode: nextMode });
-      localPlaybackService.setRepeatMode(nextMode);
+      localPlaybackService.setRepeatMode(toNativeRepeatMode(nextMode));
       void persistPlaybackSetting(PLAYBACK_REPEAT_MODE_KEY, nextMode);
     },
 
     disposePlayback: () => {
       activePlayRequestId += 1;
+      retriedErrorRequestId = -1;
       syncedDurationTrackId = null;
       hasFinishedCurrentTrack = false;
       hasUserModifiedPlaybackMode = false;
+      nativeQueueMode = 'full';
       localPlaybackService.dispose();
       set({
         isPlaying: false,
         isLoaded: false,
+        isResolvingStream: false,
         positionMs: 0,
       });
     },

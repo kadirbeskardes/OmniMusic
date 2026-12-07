@@ -42,6 +42,7 @@ export function PlayerScreen() {
   const queue = usePlaybackStore((state) => state.queue);
   const currentIndex = usePlaybackStore((state) => state.currentIndex);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
+  const isResolvingStream = usePlaybackStore((state) => state.isResolvingStream);
   const positionMs = usePlaybackStore((state) => state.positionMs);
   const durationMs = usePlaybackStore((state) => state.durationMs);
   const isShuffleEnabled = usePlaybackStore((state) => state.isShuffleEnabled);
@@ -337,7 +338,11 @@ export function PlayerScreen() {
             </Pressable>
           </View>
 
-          <Text style={styles.modeSummary}>{`${shuffleLabel} · ${repeatLabel}`}</Text>
+          <Text style={styles.modeSummary}>
+            {isResolvingStream
+              ? STRINGS.player.resolvingStreamStatus
+              : `${shuffleLabel} · ${repeatLabel}`}
+          </Text>
         </ScrollView>
       )}
 

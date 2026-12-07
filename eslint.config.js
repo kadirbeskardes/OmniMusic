@@ -9,6 +9,7 @@ module.exports = defineConfig([
       'agents/**',
       'android/**',
       'ios/**',
+      'modules/*/android/build/**',
       '.expo/**',
       'dist/**',
       'dist-prod-check/**',
