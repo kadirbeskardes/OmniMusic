@@ -39,9 +39,43 @@ SYNTHETIC_PENTEST_FILES: frozenset[str] = frozenset(
     }
 )
 
+TEST_SYNTHETIC_BASIC_AUTH_RE = re.compile(
+    r'https?://user[^:/\s"\'`@$]*:[^/\s"\'`@$]*@[A-Za-z0-9.-]+'
+)
+
 SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE = re.compile(
     r'https?://user(?:\{i\})?:pass(?:\{i\})?@github\.com'
 )
+
+
+def is_test_source_path(rel: str) -> bool:
+    """Return True for unit/integration test paths that may hold synthetic URL fixtures."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if len(parts) >= 2 and parts[0] == '__tests__':
+        return True
+    return (
+        len(parts) >= 5
+        and parts[0] == 'modules'
+        and parts[2:5] == ('android', 'src', 'test')
+    )
+
+
+def find_secret_pattern_matches(text: str, rel_path: str) -> list[str]:
+    """Return secret pattern names matched in `text`, allowing only synthetic test placeholders."""
+    is_pentest = rel_path in SYNTHETIC_PENTEST_FILES
+    is_test = is_test_source_path(rel_path)
+    matched_names: list[str] = []
+    for name, pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            if name == 'basic_auth_url':
+                literal = match.group(0)
+                if is_pentest and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(literal):
+                    continue
+                if is_test and TEST_SYNTHETIC_BASIC_AUTH_RE.fullmatch(literal):
+                    continue
+            matched_names.append(name)
+            break
+    return matched_names
 
 CREDENTIAL_ASSIGNMENT_RE = re.compile(
     r"""(?i)\b(?:api_?key|secret_?key|private_?key|access_?token|auth_?token|keystore_?pass(?:word)?|signing_?pass(?:word)?)\b\s*[:=]\s*['"]([^'"\s]{20,})['"]"""
@@ -403,20 +437,9 @@ def check_repo_entropy_secrets(report_path: str | None) -> int:
             errors.append(f'Java KeyStore (JKS) binary header detected in tracked file: {rel}')
             continue
 
-        if rel.startswith('__tests__/') or rel.startswith('modules/omnimusic-updater/android/src/test/') or rel.startswith('modules/omnimusic-extractor/android/src/test/'):
-            continue
-
         text = raw_bytes.decode('utf-8', errors='ignore')
-        for name, pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(text):
-                if (
-                    name == 'basic_auth_url'
-                    and rel in SYNTHETIC_PENTEST_FILES
-                    and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(match.group(0))
-                ):
-                    continue
-                errors.append(f'Secret pattern ({name}) detected in tracked file: {rel}')
-                break
+        for name in find_secret_pattern_matches(text, rel):
+            errors.append(f'Secret pattern ({name}) detected in tracked file: {rel}')
 
         if not rel.startswith('docs/') and not rel.startswith('examples/'):
             for match in CREDENTIAL_ASSIGNMENT_RE.finditer(text):
@@ -909,19 +932,9 @@ def check_git_diff_secrets(base_ref: str, head_ref: str, report_path: str | None
         if not line.startswith('+') or line.startswith('+++'):
             continue
         added_lines += 1
-        if current_file.startswith('__tests__/') or current_file.startswith('modules/omnimusic-updater/android/src/test/'):
-            continue
         content = line[1:]
-        for name, pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(content):
-                if (
-                    name == 'basic_auth_url'
-                    and current_file in SYNTHETIC_PENTEST_FILES
-                    and SYNTHETIC_BASIC_AUTH_PLACEHOLDER_RE.fullmatch(match.group(0))
-                ):
-                    continue
-                errors.append(f'Secret pattern ({name}) added in git history for {current_file}')
-                break
+        for name in find_secret_pattern_matches(content, current_file):
+            errors.append(f'Secret pattern ({name}) added in git history for {current_file}')
 
     report = {
         'mode': 'git-diff-secrets',
