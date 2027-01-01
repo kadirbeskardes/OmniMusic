@@ -248,6 +248,8 @@ class LocalAudioPlaybackService {
     this.playlist.updateLockScreenMetadata(toAudioMetadata(metadata));
     if (shouldPlay) {
       this.playlist.play();
+    } else {
+      this.playlist.pause();
     }
   }
 

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
@@ -11,27 +11,50 @@ import type { Track } from '@/types/music';
 interface PlaylistPickerModalProps {
   readonly visible: boolean;
   readonly track: Track | null;
+  readonly tracks?: readonly Track[];
   readonly onClose: () => void;
 }
 
 interface PlaylistPickerModalContentProps {
-  readonly track: Track;
+  readonly targetTracks: readonly Track[];
   readonly onClose: () => void;
 }
 
-function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalContentProps) {
+function PlaylistPickerModalContent({ targetTracks, onClose }: PlaylistPickerModalContentProps) {
   const playlists = useLibraryStore((state) => state.playlists);
   const createPlaylist = useLibraryStore((state) => state.createPlaylist);
   const addTrackToPlaylist = useLibraryStore((state) => state.addTrackToPlaylist);
+  const addTracksToPlaylist = useLibraryStore((state) => state.addTracksToPlaylist);
 
   const [newName, setNewName] = useState('');
+  const [filterQuery, setFilterQuery] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const filteredPlaylists = useMemo(() => {
+    const q = filterQuery.trim().toLocaleLowerCase('tr');
+    if (!q) {
+      return playlists;
+    }
+    return playlists.filter((pl) => pl.name.toLocaleLowerCase('tr').includes(q));
+  }, [filterQuery, playlists]);
+
   const handleClose = () => {
     setNewName('');
+    setFilterQuery('');
     setNameError(null);
     onClose();
+  };
+
+  const addAllTargetTracks = async (playlistId: string) => {
+    if (targetTracks.length === 1 && targetTracks[0]) {
+      await addTrackToPlaylist(playlistId, targetTracks[0].id);
+      return;
+    }
+    await addTracksToPlaylist(
+      playlistId,
+      targetTracks.map((item) => item.id),
+    );
   };
 
   const handleSelectPlaylist = async (playlistId: string) => {
@@ -41,7 +64,7 @@ function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalConte
     setIsSubmitting(true);
     setNameError(null);
     try {
-      await addTrackToPlaylist(playlistId, track.id);
+      await addAllTargetTracks(playlistId);
       const storeError = useLibraryStore.getState().errorMessage;
       if (storeError) {
         setNameError(storeError);
@@ -71,7 +94,7 @@ function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalConte
         setNameError(useLibraryStore.getState().errorMessage ?? STRINGS.errors.libraryActionFailed);
         return;
       }
-      await addTrackToPlaylist(created.id, track.id);
+      await addAllTargetTracks(created.id);
       const storeError = useLibraryStore.getState().errorMessage;
       if (storeError) {
         setNameError(storeError);
@@ -83,17 +106,20 @@ function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalConte
     }
   };
 
-  const artistName = track.artist ?? STRINGS.common.unknownArtist;
+  const singleTrack = targetTracks.length === 1 ? targetTracks[0] : null;
+  const headerSubtitle = singleTrack
+    ? `${singleTrack.title} · ${singleTrack.artist ?? STRINGS.common.unknownArtist}`
+    : STRINGS.common.trackCount(targetTracks.length);
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={handleClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.card}>
+      <Pressable style={styles.backdrop} onPress={handleClose}>
+        <Pressable style={styles.card} onPress={(event) => event.stopPropagation()}>
           <View style={styles.header}>
             <View style={styles.headerText}>
               <Text style={styles.title}>{STRINGS.playlists.pickerTitle}</Text>
               <Text style={styles.subtitle} numberOfLines={1}>
-                {`${track.title} · ${artistName}`}
+                {headerSubtitle}
               </Text>
             </View>
             <Pressable
@@ -131,9 +157,19 @@ function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalConte
             />
           </View>
 
-          {playlists.length > 0 ? (
+          {playlists.length > 4 ? (
+            <TextInput
+              value={filterQuery}
+              onChangeText={setFilterQuery}
+              placeholder={STRINGS.library.searchPlaceholder}
+              placeholderTextColor={COLORS.textMuted}
+              style={styles.input}
+            />
+          ) : null}
+
+          {filteredPlaylists.length > 0 ? (
             <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
-              {playlists.map((playlist) => (
+              {filteredPlaylists.map((playlist) => (
                 <Pressable
                   key={playlist.id}
                   onPress={() => void handleSelectPlaylist(playlist.id)}
@@ -159,17 +195,18 @@ function PlaylistPickerModalContent({ track, onClose }: PlaylistPickerModalConte
           ) : (
             <Text style={styles.emptyHint}>{STRINGS.playlists.pickerEmptyDescription}</Text>
           )}
-        </View>
-      </View>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }
 
-export function PlaylistPickerModal({ visible, track, onClose }: PlaylistPickerModalProps) {
-  if (!visible || !track) {
+export function PlaylistPickerModal({ visible, track, tracks, onClose }: PlaylistPickerModalProps) {
+  const targetTracks = tracks && tracks.length > 0 ? tracks : track ? [track] : [];
+  if (!visible || targetTracks.length === 0) {
     return null;
   }
-  return <PlaylistPickerModalContent track={track} onClose={onClose} />;
+  return <PlaylistPickerModalContent targetTracks={targetTracks} onClose={onClose} />;
 }
 
 const styles = StyleSheet.create({

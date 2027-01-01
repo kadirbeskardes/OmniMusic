@@ -10,6 +10,7 @@ import { FeedbackBanner } from '@/components/FeedbackBanner';
 import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { SortOrderBar } from '@/components/SortOrderBar';
+import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
 import { sortTracks } from '@/database/trackRepository';
@@ -54,12 +55,14 @@ export function SearchAddScreen() {
   const [catalogHasSearched, setCatalogHasSearched] = useState(false);
   const [catalogResults, setCatalogResults] = useState<readonly ProviderResult[]>([]);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
+  const [managedTrack, setManagedTrack] = useState<Track | null>(null);
 
   const librarySortOrder = useAppShellStore((state) => state.librarySortOrder);
   const setLibrarySortOrder = useAppShellStore((state) => state.setLibrarySortOrder);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
+  const missingTrackIds = useLibraryStore((state) => state.missingTrackIds);
   const isScanning = useLibraryStore((state) => state.isScanning);
   const isImporting = useLibraryStore((state) => state.isImporting);
   const statusMessage = useLibraryStore((state) => state.statusMessage);
@@ -76,6 +79,16 @@ export function SearchAddScreen() {
   const addToQueue = usePlaybackStore((state) => state.addToQueue);
 
   const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
+  const missingTrackIdSet = useMemo(() => new Set(missingTrackIds), [missingTrackIds]);
+  const savedCatalogKeySet = useMemo(
+    () =>
+      new Set(
+        tracks
+          .filter((item) => item.providerContentId !== null)
+          .map((item) => `${item.providerId}:${item.providerContentId}`),
+      ),
+    [tracks],
+  );
   const normalizedQuery = query.trim().toLocaleLowerCase('tr');
 
   const filteredTracks = useMemo(() => {
@@ -160,6 +173,7 @@ export function SearchAddScreen() {
   return (
     <ScreenContainer title={STRINGS.searchAdd.title} subtitle={STRINGS.searchAdd.subtitle}>
       <View style={styles.searchInputRow}>
+        <Ionicons name="search-outline" size={18} color={COLORS.textMuted} />
         <TextInput
           value={query}
           onChangeText={setQuery}
@@ -187,6 +201,42 @@ export function SearchAddScreen() {
       ) : null}
       {statusMessage ? (
         <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
+
+      {normalizedQuery ? (
+        <View style={styles.resultsSection}>
+          <Text style={styles.sectionTitle}>
+            {filteredTracks.length > 0
+              ? STRINGS.searchAdd.searchResultsCount(filteredTracks.length)
+              : STRINGS.searchAdd.searchResultsTitle}
+          </Text>
+          {filteredTracks.length > 0 ? (
+            <SortOrderBar value={librarySortOrder} onChange={setLibrarySortOrder} />
+          ) : null}
+          {filteredTracks.length === 0 ? (
+            <EmptyStateCard
+              icon="search-outline"
+              title={STRINGS.searchAdd.searchEmptyTitle}
+              description={STRINGS.searchAdd.searchEmptyDescription}
+            />
+          ) : (
+            filteredTracks.map((track) => (
+              <TrackRow
+                key={track.id}
+                track={track}
+                isActive={track.id === currentTrackId}
+                isPlaying={isPlaying}
+                isFavorite={favoriteSet.has(track.id)}
+                isMissingFile={missingTrackIdSet.has(track.id)}
+                onPress={(selected) => void playTrack(selected, filteredTracks)}
+                onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
+                onAddToPlaylist={setPlaylistModalTrack}
+                onAddToQueue={(selected) => void addToQueue(selected)}
+                onManageTrack={setManagedTrack}
+              />
+            ))
+          )}
+        </View>
       ) : null}
 
       <View style={styles.importCard}>
@@ -222,40 +272,6 @@ export function SearchAddScreen() {
           </View>
         </View>
       </View>
-
-      {normalizedQuery ? (
-        <View style={styles.resultsSection}>
-          <Text style={styles.sectionTitle}>
-            {filteredTracks.length > 0
-              ? STRINGS.searchAdd.searchResultsCount(filteredTracks.length)
-              : STRINGS.searchAdd.searchResultsTitle}
-          </Text>
-          {filteredTracks.length > 0 ? (
-            <SortOrderBar value={librarySortOrder} onChange={setLibrarySortOrder} />
-          ) : null}
-          {filteredTracks.length === 0 ? (
-            <EmptyStateCard
-              icon="search-outline"
-              title={STRINGS.searchAdd.searchEmptyTitle}
-              description={STRINGS.searchAdd.searchEmptyDescription}
-            />
-          ) : (
-            filteredTracks.map((track) => (
-              <TrackRow
-                key={track.id}
-                track={track}
-                isActive={track.id === currentTrackId}
-                isPlaying={isPlaying}
-                isFavorite={favoriteSet.has(track.id)}
-                onPress={(selected) => void playTrack(selected, filteredTracks)}
-                onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
-                onAddToPlaylist={setPlaylistModalTrack}
-                onAddToQueue={(selected) => void addToQueue(selected)}
-              />
-            ))
-          )}
-        </View>
-      ) : null}
 
       <View style={styles.providerCard}>
         <Text style={styles.cardTitle}>{STRINGS.searchAdd.openCatalogTitle}</Text>
@@ -331,45 +347,59 @@ export function SearchAddScreen() {
 
         {catalogResults.length > 0 ? (
           <View style={styles.catalogList}>
-            {catalogResults.map((item, idx) => (
-              <View
-                key={`${item.providerId}-${item.providerContentId ?? idx}`}
-                style={styles.catalogItemRow}
-              >
-                <View style={styles.catalogItemMeta}>
-                  <Text style={styles.resolvedTitle} numberOfLines={1}>
-                    {item.title ?? item.providerName}
-                  </Text>
-                  <Text style={styles.resolvedSubtitle} numberOfLines={1}>
-                    {`${item.artist ?? STRINGS.common.unknownArtist} · ${item.providerName} · ${formatDurationMs(item.durationMs)}`}
-                  </Text>
+            {catalogResults.map((item, idx) => {
+              const isAlreadySaved =
+                item.providerContentId !== null &&
+                savedCatalogKeySet.has(`${item.providerId}:${item.providerContentId}`);
+              return (
+                <View
+                  key={`${item.providerId}-${item.providerContentId ?? idx}`}
+                  style={styles.catalogItemRow}
+                >
+                  <View style={styles.catalogItemMeta}>
+                    <Text style={styles.resolvedTitle} numberOfLines={1}>
+                      {item.title ?? item.providerName}
+                    </Text>
+                    <Text style={styles.resolvedSubtitle} numberOfLines={1}>
+                      {`${item.artist ?? STRINGS.common.unknownArtist} · ${item.providerName} · ${formatDurationMs(item.durationMs)}`}
+                    </Text>
+                    {isAlreadySaved ? (
+                      <Text style={styles.savedBadgeText}>
+                        {STRINGS.searchAdd.savedInLibraryBadge}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={styles.catalogItemActions}>
+                    <Pressable
+                      onPress={() => void handlePlayInAppStream(item, catalogResults)}
+                      accessibilityRole="button"
+                      accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
+                      style={({ pressed }) => [
+                        styles.iconActionButton,
+                        pressed ? styles.pressed : null,
+                      ]}
+                    >
+                      <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void saveCatalogTracks([item])}
+                      accessibilityRole="button"
+                      accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
+                      style={({ pressed }) => [
+                        styles.iconActionButton,
+                        pressed ? styles.pressed : null,
+                      ]}
+                    >
+                      <Ionicons
+                        name={isAlreadySaved ? 'bookmark' : 'bookmark-outline'}
+                        size={20}
+                        color={isAlreadySaved ? COLORS.accent : COLORS.textPrimary}
+                      />
+                    </Pressable>
+                  </View>
                 </View>
-                <View style={styles.catalogItemActions}>
-                  <Pressable
-                    onPress={() => void handlePlayInAppStream(item, catalogResults)}
-                    accessibilityRole="button"
-                    accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
-                    style={({ pressed }) => [
-                      styles.iconActionButton,
-                      pressed ? styles.pressed : null,
-                    ]}
-                  >
-                    <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void saveCatalogTracks([item])}
-                    accessibilityRole="button"
-                    accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
-                    style={({ pressed }) => [
-                      styles.iconActionButton,
-                      pressed ? styles.pressed : null,
-                    ]}
-                  >
-                    <Ionicons name="bookmark-outline" size={20} color={COLORS.textPrimary} />
-                  </Pressable>
-                </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
         ) : null}
       </View>
@@ -587,6 +617,16 @@ export function SearchAddScreen() {
         track={playlistModalTrack}
         onClose={() => setPlaylistModalTrack(null)}
       />
+
+      <TrackManagementModal
+        visible={managedTrack !== null}
+        track={managedTrack}
+        isFavorite={managedTrack ? favoriteSet.has(managedTrack.id) : false}
+        isMissingFile={managedTrack ? missingTrackIdSet.has(managedTrack.id) : false}
+        onClose={() => setManagedTrack(null)}
+        onAddToPlaylist={setPlaylistModalTrack}
+        onPlayTrack={(target) => void playTrack(target, filteredTracks)}
+      />
     </ScreenContainer>
   );
 }
@@ -599,10 +639,17 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     borderWidth: 1,
     flexDirection: 'row',
+    gap: SPACING.xs,
     marginBottom: SPACING.md,
     minHeight: LAYOUT.minTouchTarget,
     paddingLeft: SPACING.md,
     paddingRight: SPACING.xs,
+  },
+  savedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.success,
+    marginTop: 2,
   },
   searchInput: {
     ...TYPOGRAPHY.body,

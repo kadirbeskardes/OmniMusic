@@ -65,9 +65,11 @@ function formatBatterySummary(
     : base;
 }
 
+type ConverterRouteParams = { trackId?: string } | undefined;
+
 export function ConverterScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const route = useRoute<RouteProp<RootStackParamList, 'Converter'>>();
+  const route = useRoute<RouteProp<{ Converter: ConverterRouteParams }, 'Converter'>>();
   const initialTrackId = route.params?.trackId;
 
   const tracks = useLibraryStore((state) => state.tracks);

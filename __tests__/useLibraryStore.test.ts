@@ -14,6 +14,7 @@ import {
 import { getSetting, setSetting } from '@/database/settingsRepository';
 import {
   clearPlayHistory as clearPlayHistoryRows,
+  deleteTracksByIds,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
@@ -22,14 +23,20 @@ import {
   getPlayHistoryItems,
   getRecentTracks,
   toggleFavoriteTrack,
+  updateTrackMetadata,
   upsertTracks,
 } from '@/database/trackRepository';
-import { pickAndStageLocalAudioFiles } from '@/services/documentImportService';
+import {
+  findMissingAppLocalTrackIds,
+  pickAndStageLocalAudioFiles,
+  removeAppOwnedLocalFile,
+} from '@/services/documentImportService';
 import {
   checkAudioMediaPermission,
   requestAudioMediaPermission,
   scanLocalMediaStoreAudio,
 } from '@/services/mediaLibraryService';
+import { notifyPlaybackTracksRemoved, notifyPlaybackTrackUpdated } from '@/store/trackSyncBridge';
 import { LIBRARY_SORT_ORDER_KEY, useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import type { PlaylistSummary, Track } from '@/types/music';
@@ -53,6 +60,8 @@ jest.mock('@/database/trackRepository', () => ({
   getPlayHistoryItems: jest.fn(async () => []),
   toggleFavoriteTrack: jest.fn(async () => true),
   clearPlayHistory: jest.fn(async () => {}),
+  updateTrackMetadata: jest.fn(async () => null),
+  deleteTracksByIds: jest.fn(async () => 0),
   upsertTracks: jest.fn(async () => []),
 }));
 
@@ -86,6 +95,13 @@ jest.mock('@/services/documentImportService', () => ({
     tracks: [],
     skippedCount: 0,
   })),
+  findMissingAppLocalTrackIds: jest.fn(() => []),
+  removeAppOwnedLocalFile: jest.fn(),
+}));
+
+jest.mock('@/store/trackSyncBridge', () => ({
+  notifyPlaybackTrackUpdated: jest.fn(),
+  notifyPlaybackTracksRemoved: jest.fn(async () => {}),
 }));
 
 const SAMPLE_TRACK: Track = {
@@ -117,6 +133,7 @@ describe('useLibraryStore', () => {
       playlists: [],
       activePlaylistId: null,
       activePlaylistTracks: [],
+      missingTrackIds: [],
       permissionState: 'unknown',
       isInitializing: false,
       isScanning: false,
@@ -344,5 +361,79 @@ describe('useLibraryStore', () => {
 
     expect(useAppShellStore.getState().librarySortOrder).toBe('duration_desc');
     expect(setSetting).toHaveBeenCalledWith({}, LIBRARY_SORT_ORDER_KEY, 'duration_desc');
+  });
+
+  it('supports batch favorites, metadata editing, deletion with optional app file cleanup, and missing file verification', async () => {
+    const secondTrack: Track = {
+      ...SAMPLE_TRACK,
+      id: 'trk_2',
+      title: 'Song Two',
+      localUri: 'file:///app/imported/song2.mp3',
+    };
+    useLibraryStore.setState({
+      tracks: [SAMPLE_TRACK, secondTrack],
+      favoriteTrackIds: ['trk_1'],
+      missingTrackIds: [],
+    });
+
+    (getAllTracks as jest.Mock).mockResolvedValue([SAMPLE_TRACK, secondTrack]);
+    (getFavoriteTrackIds as jest.Mock).mockResolvedValue(['trk_1', 'trk_2']);
+    await useLibraryStore.getState().setFavoritesBatch(['trk_1', 'trk_2'], true);
+    expect(toggleFavoriteTrack).toHaveBeenCalledTimes(1);
+    expect(toggleFavoriteTrack).toHaveBeenCalledWith({}, 'trk_2');
+    expect(useLibraryStore.getState().statusMessage).toBe(STRINGS.library.batchFavoritedMessage(2));
+
+    const rejected = await useLibraryStore.getState().updateTrackInfo('trk_1', {
+      title: '   ',
+      artist: null,
+      album: null,
+    });
+    expect(rejected).toBeNull();
+    expect(useLibraryStore.getState().errorMessage).toBe(STRINGS.trackManagement.emptyTitleError);
+
+    const updatedTrack: Track = {
+      ...SAMPLE_TRACK,
+      title: 'Song One Edited',
+      artist: 'Edited Artist',
+    };
+    (updateTrackMetadata as jest.Mock).mockResolvedValueOnce(updatedTrack);
+    (getAllTracks as jest.Mock).mockResolvedValue([updatedTrack, secondTrack]);
+
+    const result = await useLibraryStore.getState().updateTrackInfo('trk_1', {
+      title: 'Song One Edited',
+      artist: 'Edited Artist',
+      album: 'Album One',
+    });
+    expect(result).toEqual(updatedTrack);
+    expect(notifyPlaybackTrackUpdated).toHaveBeenCalledWith(updatedTrack);
+    expect(useLibraryStore.getState().statusMessage).toBe(
+      STRINGS.trackManagement.metadataSavedMessage,
+    );
+
+    (findMissingAppLocalTrackIds as jest.Mock).mockReturnValueOnce(['trk_2']);
+    const missing = useLibraryStore.getState().verifyLocalTracks();
+    expect(missing).toEqual(['trk_2']);
+    expect(useLibraryStore.getState().missingTrackIds).toEqual(['trk_2']);
+    expect(useLibraryStore.getState().statusMessage).toBe(
+      STRINGS.library.missingTracksFoundMessage(1),
+    );
+
+    (findMissingAppLocalTrackIds as jest.Mock).mockReturnValueOnce(['trk_2']);
+    (deleteTracksByIds as jest.Mock).mockResolvedValueOnce(1);
+    (getAllTracks as jest.Mock).mockResolvedValue([updatedTrack]);
+    const cleanedCount = await useLibraryStore.getState().cleanupMissingTracks();
+    expect(cleanedCount).toBe(1);
+    expect(deleteTracksByIds).toHaveBeenCalledWith({}, ['trk_2']);
+    expect(removeAppOwnedLocalFile).not.toHaveBeenCalled();
+    expect(notifyPlaybackTracksRemoved).toHaveBeenCalledWith(['trk_2']);
+    expect(useLibraryStore.getState().missingTrackIds).toEqual([]);
+
+    (deleteTracksByIds as jest.Mock).mockResolvedValueOnce(1);
+    (getAllTracks as jest.Mock).mockResolvedValue([]);
+    await useLibraryStore.getState().deleteTracks(['trk_1'], { deleteAppFiles: true });
+    expect(removeAppOwnedLocalFile).toHaveBeenCalledWith('file:///docs/song.mp3');
+    expect(useLibraryStore.getState().statusMessage).toBe(
+      STRINGS.trackManagement.deletedTracksMessage(1),
+    );
   });
 });

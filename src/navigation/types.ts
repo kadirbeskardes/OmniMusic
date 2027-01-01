@@ -11,5 +11,4 @@ export type MainTabParamList = {
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList>;
   Player: undefined;
-  Converter: { trackId?: string } | undefined;
-} & Record<string, undefined | { trackId?: string } | NavigatorScreenParams<MainTabParamList>>;
+} & Record<string, undefined | NavigatorScreenParams<MainTabParamList>>;

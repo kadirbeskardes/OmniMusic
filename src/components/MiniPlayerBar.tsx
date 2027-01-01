@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { STRINGS } from '@/constants/strings';
 import type { RootStackParamList } from '@/navigation/types';
@@ -43,6 +43,7 @@ export function MiniPlayerBar() {
     <View style={styles.container}>
       {errorMessage ? (
         <View style={styles.errorRow}>
+          <Ionicons name="alert-circle-outline" size={16} color={COLORS.error} />
           <Text style={styles.errorBanner}>{errorMessage}</Text>
           <Pressable
             onPress={clearError}
@@ -67,16 +68,30 @@ export function MiniPlayerBar() {
               onPress={() => navigation.navigate('Player')}
               accessibilityRole="button"
               accessibilityLabel={STRINGS.accessibility.openFullPlayer}
-              style={styles.infoColumn}
+              style={({ pressed }) => [styles.infoRow, pressed ? styles.pressed : null]}
             >
-              <Text style={styles.title} numberOfLines={1}>
-                {currentTrack.title}
-              </Text>
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {isResolvingStream
-                  ? `${artistText} · ${STRINGS.player.resolvingStreamStatus}`
-                  : `${artistText} · ${timeText}`}
-              </Text>
+              <View style={styles.artworkBadge}>
+                {currentTrack.artworkUri ? (
+                  <Image source={{ uri: currentTrack.artworkUri }} style={styles.artworkImage} />
+                ) : (
+                  <Ionicons
+                    name={currentTrack.playbackMode === 'local_file' ? 'musical-note' : 'radio'}
+                    size={18}
+                    color={COLORS.accent}
+                  />
+                )}
+              </View>
+
+              <View style={styles.infoColumn}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {currentTrack.title}
+                </Text>
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {isResolvingStream
+                    ? `${artistText} · ${STRINGS.player.resolvingStreamStatus}`
+                    : `${artistText} · ${timeText}`}
+                </Text>
+              </View>
             </Pressable>
 
             <View style={styles.controlsRow}>
@@ -84,18 +99,22 @@ export function MiniPlayerBar() {
                 onPress={() => void playPrevious()}
                 accessibilityRole="button"
                 accessibilityLabel={STRINGS.accessibility.previousTrackButton}
-                style={styles.controlButton}
+                style={({ pressed }) => [styles.controlButton, pressed ? styles.pressed : null]}
               >
-                <Ionicons name="play-skip-back" size={20} color={COLORS.textPrimary} />
+                <Ionicons name="play-skip-back" size={19} color={COLORS.textPrimary} />
               </Pressable>
 
               <Pressable
                 onPress={() => void togglePlayPause()}
                 accessibilityRole="button"
                 accessibilityLabel={STRINGS.accessibility.playPauseButton(isPlaying)}
-                style={[styles.controlButton, styles.playButton]}
+                style={({ pressed }) => [
+                  styles.controlButton,
+                  styles.playButton,
+                  pressed ? styles.pressed : null,
+                ]}
               >
-                <Ionicons name={isPlaying ? 'pause' : 'play'} size={20} color={COLORS.background} />
+                <Ionicons name={isPlaying ? 'pause' : 'play'} size={19} color={COLORS.background} />
               </Pressable>
 
               <Pressable
@@ -103,9 +122,13 @@ export function MiniPlayerBar() {
                 disabled={!hasNext}
                 accessibilityRole="button"
                 accessibilityLabel={STRINGS.accessibility.nextTrackButton}
-                style={[styles.controlButton, !hasNext ? styles.controlDisabled : null]}
+                style={({ pressed }) => [
+                  styles.controlButton,
+                  !hasNext ? styles.controlDisabled : null,
+                  pressed && hasNext ? styles.pressed : null,
+                ]}
               >
-                <Ionicons name="play-skip-forward" size={20} color={COLORS.textPrimary} />
+                <Ionicons name="play-skip-forward" size={19} color={COLORS.textPrimary} />
               </Pressable>
             </View>
           </View>
@@ -125,7 +148,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: COLORS.surface,
     flexDirection: 'row',
-    gap: SPACING.sm,
+    gap: SPACING.xs,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
   },
@@ -152,15 +175,34 @@ const styles = StyleSheet.create({
   contentRow: {
     alignItems: 'center',
     flexDirection: 'row',
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.sm + 4,
+    paddingVertical: SPACING.xs + 2,
+  },
+  infoRow: {
+    alignItems: 'center',
+    flex: 1,
+    flexDirection: 'row',
     gap: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
+    minHeight: LAYOUT.minTouchTarget,
+  },
+  artworkBadge: {
+    alignItems: 'center',
+    backgroundColor: COLORS.accentMuted,
+    borderRadius: RADII.sm,
+    height: 40,
+    justifyContent: 'center',
+    overflow: 'hidden',
+    width: 40,
+  },
+  artworkImage: {
+    height: '100%',
+    width: '100%',
   },
   infoColumn: {
     flex: 1,
     gap: 2,
     justifyContent: 'center',
-    minHeight: LAYOUT.minTouchTarget,
   },
   title: {
     ...TYPOGRAPHY.body,
@@ -174,19 +216,22 @@ const styles = StyleSheet.create({
   controlsRow: {
     alignItems: 'center',
     flexDirection: 'row',
-    gap: SPACING.xs,
+    gap: 2,
   },
   controlButton: {
     alignItems: 'center',
     borderRadius: RADII.pill,
-    height: LAYOUT.minTouchTarget,
+    height: 42,
     justifyContent: 'center',
-    width: LAYOUT.minTouchTarget,
+    width: 42,
   },
   playButton: {
     backgroundColor: COLORS.accent,
   },
   controlDisabled: {
     opacity: 0.35,
+  },
+  pressed: {
+    opacity: 0.8,
   },
 });

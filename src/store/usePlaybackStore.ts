@@ -16,6 +16,7 @@ import {
   type PlaybackTrackChangedPayload,
   type PlaybackTrackMetadata,
 } from '@/services/playbackService';
+import { registerPlaybackTrackSyncHandler } from '@/store/trackSyncBridge';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import type { RepeatMode, Track } from '@/types/music';
 
@@ -57,12 +58,16 @@ interface PlaybackState {
   readonly seekToMs: (targetMs: number) => Promise<void>;
   readonly toggleShuffle: () => void;
   readonly cycleRepeatMode: () => void;
+  readonly clearQueue: () => void;
+  readonly syncUpdatedTrack: (updatedTrack: Track) => void;
+  readonly removeTracksFromQueue: (trackIds: readonly string[]) => Promise<void>;
   readonly clearError: () => void;
   readonly disposePlayback: () => void;
 }
 
 let syncedDurationTrackId: string | null = null;
 let activePlayRequestId = 0;
+let handledFinishRequestId = -1;
 let retriedErrorRequestId = -1;
 let hasFinishedCurrentTrack = false;
 let hasUserModifiedPlaybackMode = false;
@@ -268,7 +273,8 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     const activeTrack = get().currentTrack;
     const durationMs =
       status.duration > 0 ? Math.round(status.duration * 1000) : (activeTrack?.durationMs ?? 0);
-    const positionMs = Math.max(0, Math.round(status.currentTime * 1000));
+    const rawPositionMs = Math.max(0, Math.round(status.currentTime * 1000));
+    const positionMs = hasFinishedCurrentTrack && !status.playing ? 0 : rawPositionMs;
     const hasError = Boolean(status.error);
 
     if (
@@ -282,12 +288,20 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       return;
     }
 
+    if (status.playing && !hasError) {
+      hasFinishedCurrentTrack = false;
+    }
+
     set({
       isPlaying: hasError ? false : status.playing,
       isLoaded: status.isLoaded,
       positionMs,
       durationMs,
-      errorMessage: hasError ? STRINGS.player.playbackFailed : get().errorMessage,
+      errorMessage: hasError
+        ? STRINGS.player.playbackFailed
+        : status.playing
+          ? null
+          : get().errorMessage,
     });
 
     if (activeTrack && activeTrack.durationMs === null && durationMs > 0) {
@@ -298,7 +312,11 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       const { repeatMode, queue, currentIndex } = get();
       if (nativeQueueMode === 'single_lazy' && repeatMode !== 'one') {
         const hasMore = currentIndex + 1 < queue.length;
-        if (hasMore || (repeatMode === 'all' && queue.length > 0)) {
+        if (
+          (hasMore || (repeatMode === 'all' && queue.length > 0)) &&
+          handledFinishRequestId !== activePlayRequestId
+        ) {
+          handledFinishRequestId = activePlayRequestId;
           void get().playNext();
           return;
         }
@@ -342,6 +360,10 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
 
   localPlaybackService.setStatusListener(handleStatusUpdate);
   localPlaybackService.setTrackChangedListener(handleTrackChanged);
+  registerPlaybackTrackSyncHandler({
+    syncUpdatedTrack: (updatedTrack) => get().syncUpdatedTrack(updatedTrack),
+    removeTracksFromQueue: (trackIds) => get().removeTracksFromQueue(trackIds),
+  });
 
   return {
     originalQueue: [],
@@ -379,7 +401,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
           isShuffleEnabled: savedShuffle !== null ? parsedShuffle : state.isShuffleEnabled,
         }));
 
-        if (parsedRepeat) {
+        if (parsedRepeat && get().currentTrack === null) {
           localPlaybackService.setRepeatMode(toNativeRepeatMode(parsedRepeat));
         }
       } catch {
@@ -966,8 +988,66 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       void persistPlaybackSetting(PLAYBACK_REPEAT_MODE_KEY, nextMode);
     },
 
+    clearQueue: () => {
+      activePlayRequestId += 1;
+      handledFinishRequestId = -1;
+      retriedErrorRequestId = -1;
+      syncedDurationTrackId = null;
+      hasFinishedCurrentTrack = false;
+      nativeQueueMode = 'full';
+      localPlaybackService.dispose();
+      set({
+        originalQueue: [],
+        queue: [],
+        currentIndex: -1,
+        currentTrack: null,
+        isPlaying: false,
+        isLoaded: false,
+        isResolvingStream: false,
+        positionMs: 0,
+        durationMs: 0,
+        errorMessage: null,
+      });
+    },
+
+    syncUpdatedTrack: (updatedTrack) => {
+      const { queue, originalQueue, currentTrack } = get();
+      const nextQueue = queue.map((item) => (item.id === updatedTrack.id ? updatedTrack : item));
+      const nextOriginal = originalQueue.map((item) =>
+        item.id === updatedTrack.id ? updatedTrack : item,
+      );
+      const nextCurrent = currentTrack?.id === updatedTrack.id ? updatedTrack : currentTrack;
+      if (currentTrack?.id === updatedTrack.id) {
+        localPlaybackService.updateLockScreenMetadata(toPlaybackItem(updatedTrack));
+      }
+      set({
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+        currentTrack: nextCurrent,
+      });
+    },
+
+    removeTracksFromQueue: async (trackIds) => {
+      const idSet = new Set(trackIds);
+      if (idSet.size === 0) {
+        return;
+      }
+      const { queue } = get();
+      const indicesToRemove: number[] = [];
+      for (let i = queue.length - 1; i >= 0; i -= 1) {
+        const item = queue[i];
+        if (item && idSet.has(item.id)) {
+          indicesToRemove.push(i);
+        }
+      }
+      for (const index of indicesToRemove) {
+        await get().removeFromQueue(index);
+      }
+    },
+
     disposePlayback: () => {
       activePlayRequestId += 1;
+      handledFinishRequestId = -1;
       retriedErrorRequestId = -1;
       syncedDurationTrackId = null;
       hasFinishedCurrentTrack = false;

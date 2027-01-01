@@ -2,9 +2,10 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { readAudioMetadataFromFile } from '@/services/metadataParser';
-import type { UpsertTrackInput } from '@/types/music';
+import type { Track, UpsertTrackInput } from '@/types/music';
 
 const IMPORTED_AUDIO_DIR_NAME = 'imported-audio';
+const CONVERTED_AUDIO_DIR_NAME = 'converted-audio';
 
 const SUPPORTED_AUDIO_EXTENSIONS = new Set([
   '.mp3',
@@ -115,4 +116,56 @@ export async function pickAndStageLocalAudioFiles(): Promise<PickedAudioFilesOut
     tracks: stagedTracks,
     skippedCount,
   };
+}
+
+export function isAppOwnedLocalFileUri(localUri: string | null | undefined): boolean {
+  if (!localUri || !localUri.startsWith('file://')) {
+    return false;
+  }
+  const docUri = Paths.document?.uri;
+  if (!docUri) {
+    return false;
+  }
+  const normalizedDoc = docUri.endsWith('/') ? docUri : `${docUri}/`;
+  return (
+    localUri.startsWith(`${normalizedDoc}${IMPORTED_AUDIO_DIR_NAME}/`) ||
+    localUri.startsWith(`${normalizedDoc}${CONVERTED_AUDIO_DIR_NAME}/`)
+  );
+}
+
+export function removeAppOwnedLocalFile(localUri: string | null | undefined): boolean {
+  if (!isAppOwnedLocalFileUri(localUri) || !localUri) {
+    return false;
+  }
+  try {
+    const file = new File(localUri);
+    if (file.exists) {
+      file.delete();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function findMissingAppLocalTrackIds(tracks: readonly Track[]): string[] {
+  const missing: string[] = [];
+  for (const track of tracks) {
+    if (track.playbackMode !== 'local_file' || !track.localUri) {
+      continue;
+    }
+    if (!track.localUri.startsWith('file://')) {
+      continue;
+    }
+    try {
+      const file = new File(track.localUri);
+      if (file.exists === false) {
+        missing.push(track.id);
+      }
+    } catch {
+      missing.push(track.id);
+    }
+  }
+  return missing;
 }

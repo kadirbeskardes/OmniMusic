@@ -49,13 +49,6 @@ export const DEBUG_STRINGS = {
   providerInspectorSimulateSsrfButton: 'Yerel IP (SSRF) Engeli Simüle Et',
   providerInspectorEmptyEvents: 'Henüz sağlayıcı çözümleme kaydı yok.',
   providerInspectorEventsLabel: 'Son Çözümlemeler (Maskeli)',
-  converterInspectorTitle: 'Local Converter Inspector (Faz 6)',
-  converterInspectorNativeLabel: 'Media3 Transformer Modülü',
-  converterInspectorNativeAvailable: 'Kullanılabilir (OmniMusicConverter)',
-  converterInspectorNativeUnavailable: 'Yüklü değil (Expo Go / Web)',
-  converterInspectorFormatsLabel: 'Desteklenen Çıktılar',
-  converterInspectorStatusLabel: 'Aktif Dönüştürme Durumu',
-  converterInspectorCleanupButton: 'Geçici .part Çıktılarını Temizle',
   upcomingSectionTitle: 'Sonraki Fazlarda Eklenecek Tanılama Araçları',
   upcomingTools: [
     {

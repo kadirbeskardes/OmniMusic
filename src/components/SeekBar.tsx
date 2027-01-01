@@ -48,6 +48,8 @@ export function SeekBar({ positionMs, durationMs, disabled = false, onSeek }: Se
   const progressRatio =
     durationMs > 0 ? Math.min(1, Math.max(0, displayedPositionMs / durationMs)) : 0;
   const thumbLeft = trackWidth > 0 ? progressRatio * trackWidth : 0;
+  const maxThumbOffset = Math.max(0, trackWidth - THUMB_SIZE);
+  const clampedThumbTranslateX = Math.min(maxThumbOffset, Math.max(0, thumbLeft - THUMB_RADIUS));
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const width = event.nativeEvent.layout.width;
@@ -92,6 +94,7 @@ export function SeekBar({ positionMs, durationMs, disabled = false, onSeek }: Se
         onLayout={handleLayout}
         onStartShouldSetResponder={() => canScrub}
         onMoveShouldSetResponder={() => canScrub}
+        onResponderTerminationRequest={() => false}
         onResponderGrant={handleResponderGrantOrMove}
         onResponderMove={handleResponderGrantOrMove}
         onResponderRelease={handleResponderRelease}
@@ -117,7 +120,7 @@ export function SeekBar({ positionMs, durationMs, disabled = false, onSeek }: Se
             style={[
               styles.thumb,
               {
-                transform: [{ translateX: Math.max(0, thumbLeft - THUMB_RADIUS) }],
+                transform: [{ translateX: clampedThumbTranslateX }],
               },
             ]}
           />

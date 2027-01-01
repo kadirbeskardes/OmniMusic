@@ -175,6 +175,7 @@ describe('playbackService', () => {
     const playlist = (createAudioPlaylist as jest.Mock).mock.results[0]?.value as {
       loop: string;
       play: jest.Mock;
+      skipTo: jest.Mock;
       pause: jest.Mock;
       seekTo: jest.Mock;
       add: jest.Mock;
@@ -218,6 +219,12 @@ describe('playbackService', () => {
       'all',
     );
     expect(playlist.loop).toBe('all');
+
+    // skipToIndex with shouldPlay=false must explicitly pause instead of auto-playing
+    localPlaybackService.skipToIndex(2, { uri: 'file:///music/two.mp3', title: 'Two' }, false);
+    expect(playlist.skipTo).toHaveBeenCalledWith(2);
+    expect(playlist.pause).toHaveBeenCalledTimes(2);
+    expect(playlist.play).toHaveBeenCalledTimes(2);
 
     localPlaybackService.dispose();
     expect(playlist.clearLockScreenControls).toHaveBeenCalledTimes(1);
