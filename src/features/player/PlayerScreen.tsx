@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +10,7 @@ import { FeedbackBanner } from '@/components/FeedbackBanner';
 import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { SeekBar } from '@/components/SeekBar';
 import { STRINGS } from '@/constants/strings';
+import type { RootStackParamList } from '@/navigation/types';
 import { formatDurationMs } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
@@ -27,7 +29,7 @@ function getRepeatLabel(mode: RepeatMode): string {
 }
 
 export function PlayerScreen() {
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [showQueue, setShowQueue] = useState(false);
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
 
@@ -265,6 +267,17 @@ export function PlayerScreen() {
               >
                 <Ionicons name="list-outline" size={22} color={COLORS.textSecondary} />
               </Pressable>
+
+              {currentTrack.playbackMode === 'local_file' ? (
+                <Pressable
+                  onPress={() => navigation.navigate('Converter', { trackId: currentTrack.id })}
+                  accessibilityRole="button"
+                  accessibilityLabel={STRINGS.accessibility.convertTrackButton(currentTrack.title)}
+                  style={styles.modeButton}
+                >
+                  <Ionicons name="swap-horizontal-outline" size={22} color={COLORS.textSecondary} />
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
 

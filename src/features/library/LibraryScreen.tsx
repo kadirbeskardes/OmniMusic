@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -12,6 +14,7 @@ import { SortOrderBar } from '@/components/SortOrderBar';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
 import { sortTracks } from '@/database/trackRepository';
+import type { RootStackParamList } from '@/navigation/types';
 import { type LibraryFilter, useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
@@ -110,6 +113,7 @@ function GroupTrackList({
 }
 
 export function LibraryScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
 
   const libraryFilter = useAppShellStore((state) => state.libraryFilter);
@@ -283,6 +287,18 @@ export function LibraryScreen() {
         <SortOrderBar value={librarySortOrder} onChange={setLibrarySortOrder} />
       ) : null}
 
+      {tracks.some((item) => item.playbackMode === 'local_file') ? (
+        <View style={styles.converterShortcutRow}>
+          <ActionButton
+            label={STRINGS.library.convertButton}
+            icon="swap-horizontal-outline"
+            variant="secondary"
+            onPress={() => navigation.navigate('Converter')}
+            accessibilityLabel={STRINGS.accessibility.openConverterButton}
+          />
+        </View>
+      ) : null}
+
       {tracks.length === 0 ? (
         <EmptyStateCard
           icon="musical-notes-outline"
@@ -443,6 +459,9 @@ const styles = StyleSheet.create({
   actionsRow: {
     flexDirection: 'row',
     gap: SPACING.sm,
+    marginBottom: SPACING.md,
+  },
+  converterShortcutRow: {
     marginBottom: SPACING.md,
   },
   actionCell: {

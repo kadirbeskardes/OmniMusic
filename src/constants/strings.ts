@@ -78,6 +78,17 @@ export const STRINGS = {
     updateInstallButton: 'Android sistem kurulum ekranını aç',
     updatePermissionSettingsButton: 'Bilinmeyen kaynaklardan kurulum izni ayarlarını aç',
     updateCloseButton: 'Güncelleme penceresini kapat',
+    openConverterButton: 'Yerel ses dönüştürücüyü aç',
+    convertTrackButton: (title: string) => `${title} parçasını yerel formatta dönüştür`,
+    converterFormatOption: (label: string) => `Çıktı formatı: ${label}`,
+    converterBitrateOption: (label: string) => `Bit hızı: ${label}`,
+    converterSampleRateOption: (label: string) => `Örnekleme hızı: ${label}`,
+    converterChannelOption: (label: string) => `Kanal düzeni: ${label}`,
+    converterTrackOption: (title: string) => `Dönüştürmek için ${title} parçasını seç`,
+    converterStartButton: 'Seçili yerel ses dosyasını dönüştürmeyi başlat',
+    converterCancelButton: 'Devam eden ses dönüştürme işlemini iptal et',
+    converterConfirmProceedButton: 'Büyük dosya veya pil uyarısını onaylayarak dönüştürmeyi başlat',
+    converterPlayOutputButton: 'Dönüştürülen ses dosyasını oynat',
   },
   common: {
     unknownArtist: 'Bilinmeyen Sanatçı',
@@ -281,6 +292,7 @@ export const STRINGS = {
     scanButton: 'Cihazı Tara',
     scanningButton: 'Taranıyor...',
     importButton: 'Dosya Seç',
+    convertButton: 'Ses Dönüştür',
     permissionTitle: 'Medya Erişim İzni Gerekli',
     permissionPendingDescription:
       'Cihazınızdaki müzik dosyalarını otomatik taramak için ses medya iznine ihtiyaç vardır. İzin vermeden de dosya seçiciyle parça ekleyebilirsiniz.',
@@ -450,6 +462,93 @@ export const STRINGS = {
       NATIVE_UPDATER_UNAVAILABLE:
         'Bu derlemede yerel Android güncelleme modülü kullanılamıyor (Development Build gerekir).',
       INSTALLER_LAUNCH_FAILED: 'Android sistem kurulum ekranı başlatılamadı.',
+    },
+  },
+  converter: {
+    title: 'Yerel Ses Dönüştürücü',
+    subtitle: 'İzinli yerel ses dosyalarınızı Media3 Transformer ile cihazda dönüştürün.',
+    policyBannerTitle: 'Orijinal Dosya Korunur · Yalnızca İzinli Yerel Medya',
+    policyBannerDescription:
+      'Dönüştürme yalnızca cihazınızdaki yerel ses dosyalarında çalışır. Orijinal dosyanız değiştirilmez; yeni kopya uygulamanın özel depolama alanına kaydedilir ve kütüphaneye eklenir.',
+    sourceSectionTitle: '1. Yerel Parça Seçin',
+    pickLocalFileButton: 'Cihazdan Dosya Seç',
+    emptyLocalTitle: 'Dönüştürülebilecek Yerel Parça Yok',
+    emptyLocalDescription:
+      'Önce Kütüphane veya Ara / Ekle sekmesinden cihazdaki müzikleri tarayın ya da dosya seçiciyle yerel ses ekleyin. Uzaktan akış bağlantıları dönüştürülemez.',
+    selectedSourceLabel: 'Seçili Kaynak',
+    optionsSectionTitle: '2. Çıktı Biçimi ve Kalite',
+    formatLabel: 'Çıktı Biçimi',
+    formatOptions: {
+      m4a_aac: 'M4A (AAC)',
+      wav_pcm: 'WAV (PCM Kayıpsız)',
+    },
+    bitrateLabel: 'Ses Bit Hızı (AAC)',
+    bitrateOptions: {
+      128: '128 kbps',
+      192: '192 kbps',
+      256: '256 kbps',
+      320: '320 kbps',
+    },
+    sampleRateLabel: 'Örnekleme Hızı',
+    sampleRateOptions: {
+      original: 'Orijinal',
+      44100: '44.1 kHz',
+      48000: '48 kHz',
+    },
+    channelLabel: 'Kanal Düzeni',
+    channelOptions: {
+      original: 'Orijinal',
+      mono: 'Mono (1 kanal)',
+      stereo: 'Stereo (2 kanal)',
+    },
+    environmentSectionTitle: '3. Depolama ve Pil Durumu',
+    inspectButton: 'Cihaz ve Dosya Durumunu Denetle',
+    inspectingLabel: 'Dosya boyutu, depolama ve pil durumu kontrol ediliyor...',
+    sourceSizeLabel: 'Kaynak Boyutu',
+    estimatedSizeLabel: 'Tahmini Çıktı',
+    availableStorageLabel: 'Boş Depolama',
+    batteryStatusLabel: 'Pil Durumu',
+    batteryChargingLabel: (level: number) => (level >= 0 ? `%${level} · Şarjda` : 'Şarjda'),
+    batteryDischargingLabel: (level: number) =>
+      level >= 0 ? `%${level} · Pilde` : 'Pil bilgisi yok',
+    batteryPowerSaveSuffix: ' (Güç Tasarrufu Açık)',
+    largeFileBadge: 'Büyük Dosya',
+    largeFileWarning:
+      'Bu dosya büyük görünüyor. Dönüştürme işlemi normalden uzun sürebilir ve daha fazla pil ile depolama alanı kullanabilir.',
+    lowBatteryWarning:
+      'Pil seviyesi %15 veya altında ve cihaz şarjda değil. Uzun dönüştürmelerde şarj cihazı bağlamanız önerilir.',
+    powerSaveWarning:
+      'Pil Tasarrufu modu etkin. Dönüştürme arka plan kısıtlamaları nedeniyle daha yavaş tamamlanabilir.',
+    confirmProceedButton: 'Uyarıyı Anladım, Yine de Dönüştür',
+    confirmCancelButton: 'Vazgeç',
+    startButton: 'Dönüştürmeyi Başlat',
+    convertingTitle: 'Ses Dönüştürülüyor...',
+    cancellingTitle: 'Dönüştürme İptal Ediliyor...',
+    progressPercentLabel: (percent: number) => `%${Math.round(percent)} tamamlandı`,
+    elapsedSecondsLabel: (seconds: number) => `Geçen süre: ${seconds} sn`,
+    cancelButton: 'İptal Et',
+    cancelledMessage:
+      'Dönüştürme iptal edildi. Geçici çıktı temizlendi ve orijinal dosyanız korundu.',
+    completedTitle: 'Dönüştürme Tamamlandı',
+    completedSummary: (fileName: string, sizeLabel: string) =>
+      `${fileName} (${sizeLabel}) oluşturuldu ve yerel kütüphaneye eklendi. Orijinal dosyanız korundu.`,
+    playConvertedButton: 'Dönüştürüleni Oynat',
+    convertAnotherButton: 'Yeni Dönüştürme Yap',
+    errors: {
+      CONVERTER_UNAVAILABLE:
+        'Media3 ses dönüştürücü modülü bu derlemede kullanılamıyor (Android Development Build / APK gerekir).',
+      REMOTE_TRACK_NOT_ELIGIBLE:
+        'Yalnızca cihazdaki izinli yerel ses dosyaları dönüştürülebilir; çevrimiçi akışlar dönüştürülemez.',
+      INVALID_SOURCE_URI: 'Seçilen yerel dosya konumu geçersiz veya güvenli değil.',
+      SOURCE_NOT_FOUND: 'Kaynak ses dosyası cihazda bulunamadı veya okunamıyor.',
+      UNSUPPORTED_FORMAT: 'Seçilen ses dosyası biçimi veya çıktı ayarı desteklenmiyor.',
+      INSUFFICIENT_STORAGE: 'Dönüştürülen dosya için cihazda yeterli boş depolama alanı yok.',
+      CRITICAL_BATTERY:
+        'Pil seviyesi çok düşük (%5 veya altı). Güvenli dönüştürme için lütfen cihazı şarja takın.',
+      LOW_BATTERY_CONFIRMATION_REQUIRED: 'Düşük pil uyarısı onaylanmadan dönüştürme başlatılamadı.',
+      CONVERSION_IN_PROGRESS: 'Zaten devam eden bir dönüştürme işlemi var.',
+      TRANSCODE_FAILED:
+        'Ses dosyası dönüştürülürken bir hata oluştu. Orijinal dosyanız değiştirilmedi.',
     },
   },
 } as const;

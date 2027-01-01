@@ -20,6 +20,9 @@ import {
 } from '@/providers/providerRegistry';
 import type { ProviderDiagnosticEvent } from '@/providers/types';
 import { getAppRuntimeInfo } from '@/services/appInfoService';
+import { cleanupStagedConversionsOnStartup } from '@/services/converter/localConversionService';
+import { nativeConverterBridge } from '@/services/converter/nativeConverterBridge';
+import { useConversionStore } from '@/store/useConversionStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/theme';
 import type { DatabaseInspection } from '@/types/music';
@@ -49,6 +52,8 @@ export function DebugMenuScreen() {
   const currentIndex = usePlaybackStore((state) => state.currentIndex);
   const isShuffleEnabled = usePlaybackStore((state) => state.isShuffleEnabled);
   const repeatMode = usePlaybackStore((state) => state.repeatMode);
+  const conversionStatus = useConversionStore((state) => state.status);
+  const conversionProgress = useConversionStore((state) => state.progressPercent);
   const [inspection, setInspection] = useState<DatabaseInspection | null>(null);
   const [inspectionError, setInspectionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -295,6 +300,33 @@ export function DebugMenuScreen() {
             clearProviderDiagnostics();
             refreshProviderDiagnostics();
           }}
+        />
+      </View>
+
+      <Text style={styles.sectionTitle}>{DEBUG_STRINGS.converterInspectorTitle}</Text>
+      <View style={styles.inspectorSection}>
+        <View style={styles.card}>
+          <DebugRow
+            label={DEBUG_STRINGS.converterInspectorNativeLabel}
+            value={
+              nativeConverterBridge.isSupported()
+                ? DEBUG_STRINGS.converterInspectorNativeAvailable
+                : DEBUG_STRINGS.converterInspectorNativeUnavailable
+            }
+          />
+          <DebugRow
+            label={DEBUG_STRINGS.converterInspectorFormatsLabel}
+            value={nativeConverterBridge.getSupportedOutputFormats().join(', ')}
+          />
+          <DebugRow
+            label={DEBUG_STRINGS.converterInspectorStatusLabel}
+            value={`${conversionStatus} (${Math.round(conversionProgress)}%)`}
+          />
+        </View>
+        <ActionButton
+          label={DEBUG_STRINGS.converterInspectorCleanupButton}
+          variant="secondary"
+          onPress={() => void cleanupStagedConversionsOnStartup()}
         />
       </View>
 

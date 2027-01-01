@@ -249,7 +249,7 @@ jobs:
             echo "GitHub Pages (Source: GitHub Actions) is not active yet; test manifest will be served from test-latest pre-release unless TEST_UPDATE_MANIFEST_URL or UPDATES_REPO is configured." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Run native Kotlin updater & extractor security JUnit suites, debug & release compile, Android Lint & manifest attack-surface audit
+      - name: Run native Kotlin updater, extractor & converter security JUnit suites, debug & release compile, Android Lint & manifest attack-surface audit
         run: |
           set -euo pipefail
           mkdir -p artifacts/security
@@ -262,6 +262,10 @@ jobs:
             :omnimusic-extractor:compileReleaseKotlin \
             :omnimusic-extractor:testDebugUnitTest \
             :omnimusic-extractor:lint \
+            :omnimusic-converter:compileDebugKotlin \
+            :omnimusic-converter:compileReleaseKotlin \
+            :omnimusic-converter:testDebugUnitTest \
+            :omnimusic-converter:lint \
             :app:processReleaseMainManifest \
             :app:processDebugMainManifest)
           python3 .github/scripts/security_audit.py \
@@ -525,6 +529,8 @@ jobs:
             modules/omnimusic-updater/android/build/test-results/
             modules/omnimusic-extractor/android/build/reports/
             modules/omnimusic-extractor/android/build/test-results/
+            modules/omnimusic-converter/android/build/reports/
+            modules/omnimusic-converter/android/build/test-results/
           retention-days: 14
           if-no-files-found: error
 
