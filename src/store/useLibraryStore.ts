@@ -15,6 +15,7 @@ import {
 } from '@/database/playlistRepository';
 import {
   clearPlayHistory as clearPlayHistoryRows,
+  deleteTracksByIds,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
@@ -23,16 +24,23 @@ import {
   getPlayHistoryItems,
   getRecentTracks,
   toggleFavoriteTrack,
+  updateTrackMetadata,
+  type UpdateTrackMetadataInput,
   upsertTracks,
 } from '@/database/trackRepository';
 import { providerResultToUpsertTrackInput } from '@/providers/catalogTrackMapper';
 import type { ProviderResult } from '@/providers/types';
-import { pickAndStageLocalAudioFiles } from '@/services/documentImportService';
+import {
+  findMissingAppLocalTrackIds,
+  pickAndStageLocalAudioFiles,
+  removeAppOwnedLocalFile,
+} from '@/services/documentImportService';
 import {
   checkAudioMediaPermission,
   requestAudioMediaPermission,
   scanLocalMediaStoreAudio,
 } from '@/services/mediaLibraryService';
+import { notifyPlaybackTracksRemoved, notifyPlaybackTrackUpdated } from '@/store/trackSyncBridge';
 import type {
   AlbumSummary,
   ArtistSummary,
@@ -55,6 +63,7 @@ interface LibraryState {
   readonly playlists: readonly PlaylistSummary[];
   readonly activePlaylistId: string | null;
   readonly activePlaylistTracks: readonly Track[];
+  readonly missingTrackIds: readonly string[];
   readonly permissionState: MediaPermissionState;
   readonly isInitializing: boolean;
   readonly isScanning: boolean;
@@ -70,6 +79,17 @@ interface LibraryState {
   readonly importLocalFiles: () => Promise<DocumentImportResult | null>;
   readonly saveCatalogTracks: (results: readonly ProviderResult[]) => Promise<readonly Track[]>;
   readonly toggleFavorite: (trackId: string) => Promise<boolean>;
+  readonly setFavoritesBatch: (trackIds: readonly string[], favorite: boolean) => Promise<void>;
+  readonly updateTrackInfo: (
+    trackId: string,
+    metadata: UpdateTrackMetadataInput,
+  ) => Promise<Track | null>;
+  readonly deleteTracks: (
+    trackIds: readonly string[],
+    options?: { readonly deleteAppFiles?: boolean },
+  ) => Promise<number>;
+  readonly verifyLocalTracks: () => readonly string[];
+  readonly cleanupMissingTracks: () => Promise<number>;
   readonly clearHistory: () => Promise<void>;
   readonly createPlaylist: (
     name: string,
@@ -84,6 +104,10 @@ interface LibraryState {
   readonly openPlaylist: (playlistId: string) => Promise<void>;
   readonly closePlaylist: () => void;
   readonly addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<boolean>;
+  readonly addTracksToPlaylist: (
+    playlistId: string,
+    trackIds: readonly string[],
+  ) => Promise<number>;
   readonly removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   readonly movePlaylistTrack: (
     playlistId: string,
@@ -153,6 +177,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   playlists: [],
   activePlaylistId: null,
   activePlaylistTracks: [],
+  missingTrackIds: [],
   permissionState: 'unknown',
   isInitializing: false,
   isScanning: false,
@@ -357,6 +382,118 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
 
+  setFavoritesBatch: async (trackIds, favorite) => {
+    const uniqueIds = Array.from(new Set(trackIds));
+    if (uniqueIds.length === 0) {
+      return;
+    }
+    try {
+      const currentFavs = new Set(get().favoriteTrackIds);
+      await runWithDatabase(async (db) => {
+        for (const id of uniqueIds) {
+          const isFav = currentFavs.has(id);
+          if (favorite && !isFav) {
+            await toggleFavoriteTrack(db, id);
+          } else if (!favorite && isFav) {
+            await toggleFavoriteTrack(db, id);
+          }
+        }
+      });
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: favorite
+          ? STRINGS.library.batchFavoritedMessage(uniqueIds.length)
+          : STRINGS.library.batchUnfavoritedMessage(uniqueIds.length),
+        errorMessage: null,
+      });
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  updateTrackInfo: async (trackId, metadata) => {
+    if (!metadata.title.trim()) {
+      set({ errorMessage: STRINGS.trackManagement.emptyTitleError });
+      return null;
+    }
+    try {
+      const updated = await runWithDatabase((db) => updateTrackMetadata(db, trackId, metadata));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      if (updated) {
+        notifyPlaybackTrackUpdated(updated);
+      }
+      set({
+        ...snapshot,
+        statusMessage: STRINGS.trackManagement.metadataSavedMessage,
+        errorMessage: null,
+      });
+      return updated;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return null;
+    }
+  },
+
+  deleteTracks: async (trackIds, options) => {
+    const uniqueIds = Array.from(new Set(trackIds));
+    if (uniqueIds.length === 0) {
+      return 0;
+    }
+    const existingById = new Map(get().tracks.map((item) => [item.id, item]));
+    try {
+      const deletedCount = await runWithDatabase((db) => deleteTracksByIds(db, uniqueIds));
+      if (options?.deleteAppFiles) {
+        for (const id of uniqueIds) {
+          const target = existingById.get(id);
+          if (target?.localUri) {
+            removeAppOwnedLocalFile(target.localUri);
+          }
+        }
+      }
+      await notifyPlaybackTracksRemoved(uniqueIds);
+      const removedSet = new Set(uniqueIds);
+      const nextMissingIds = get().missingTrackIds.filter((id) => !removedSet.has(id));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        missingTrackIds: nextMissingIds,
+        statusMessage: STRINGS.trackManagement.deletedTracksMessage(deletedCount),
+        errorMessage: null,
+      });
+      return deletedCount;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return 0;
+    }
+  },
+
+  verifyLocalTracks: () => {
+    const missing = findMissingAppLocalTrackIds(get().tracks);
+    set({
+      missingTrackIds: missing,
+      statusMessage:
+        missing.length > 0
+          ? STRINGS.library.missingTracksFoundMessage(missing.length)
+          : STRINGS.library.allLocalTracksValidMessage,
+      errorMessage: null,
+    });
+    return missing;
+  },
+
+  cleanupMissingTracks: async () => {
+    const missing = findMissingAppLocalTrackIds(get().tracks);
+    if (missing.length === 0) {
+      set({
+        missingTrackIds: [],
+        statusMessage: STRINGS.library.allLocalTracksValidMessage,
+        errorMessage: null,
+      });
+      return 0;
+    }
+    return get().deleteTracks(missing, { deleteAppFiles: false });
+  },
+
   clearHistory: async () => {
     try {
       await runWithDatabase((db) => clearPlayHistoryRows(db));
@@ -474,6 +611,37 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } catch {
       set({ errorMessage: STRINGS.errors.libraryActionFailed });
       return false;
+    }
+  },
+
+  addTracksToPlaylist: async (playlistId, trackIds) => {
+    const uniqueIds = Array.from(new Set(trackIds));
+    if (uniqueIds.length === 0) {
+      return 0;
+    }
+    try {
+      let addedCount = 0;
+      await runWithDatabase(async (db) => {
+        for (const id of uniqueIds) {
+          const added = await addTrackToPlaylistRow(db, playlistId, id);
+          if (added) {
+            addedCount += 1;
+          }
+        }
+      });
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      const playlistName = snapshot.playlists.find((item) => item.id === playlistId)?.name ?? '';
+      set({
+        ...snapshot,
+        statusMessage: playlistName
+          ? STRINGS.playlists.addedBatchToPlaylist(playlistName, addedCount)
+          : null,
+        errorMessage: null,
+      });
+      return addedCount;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return 0;
     }
   },
 

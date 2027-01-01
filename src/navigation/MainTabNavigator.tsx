@@ -6,6 +6,7 @@ import {
 } from '@react-navigation/bottom-tabs';
 import type { ComponentProps } from 'react';
 import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MiniPlayerBar } from '@/components/MiniPlayerBar';
 import { STRINGS } from '@/constants/strings';
@@ -39,6 +40,9 @@ function TabBarWithMiniPlayer(props: BottomTabBarProps) {
 }
 
 export function MainTabNavigator() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(8, insets.bottom);
+
   return (
     <Tab.Navigator
       tabBar={(props) => <TabBarWithMiniPlayer {...props} />}
@@ -49,8 +53,8 @@ export function MainTabNavigator() {
         tabBarStyle: {
           backgroundColor: COLORS.surface,
           borderTopColor: COLORS.border,
-          height: 64,
-          paddingBottom: 8,
+          height: 58 + bottomInset,
+          paddingBottom: bottomInset,
           paddingTop: 6,
         },
         tabBarIcon: ({ focused, color, size }) => {

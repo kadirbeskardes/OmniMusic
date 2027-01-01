@@ -7,6 +7,7 @@ import type { TrackSortOrder } from '@/types/music';
 export const LIBRARY_SORT_ORDER_KEY = 'library.sortOrder';
 
 export type LibraryFilter = 'tracks' | 'favorites' | 'artists' | 'albums';
+export type LibrarySourceFilter = 'all' | 'local' | 'remote' | 'missing';
 
 export interface SelectedAlbumFilter {
   readonly title: string;
@@ -15,11 +16,13 @@ export interface SelectedAlbumFilter {
 
 interface AppShellState {
   readonly libraryFilter: LibraryFilter;
+  readonly librarySourceFilter: LibrarySourceFilter;
   readonly librarySortOrder: TrackSortOrder;
   readonly selectedArtist: string | null;
   readonly selectedAlbum: SelectedAlbumFilter | null;
   readonly loadLibrarySettings: () => Promise<void>;
   readonly setLibraryFilter: (filter: LibraryFilter) => void;
+  readonly setLibrarySourceFilter: (sourceFilter: LibrarySourceFilter) => void;
   readonly setLibrarySortOrder: (sortOrder: TrackSortOrder) => void;
   readonly setSelectedArtist: (artist: string | null) => void;
   readonly setSelectedAlbum: (album: SelectedAlbumFilter | null) => void;
@@ -49,6 +52,7 @@ async function persistSortOrder(sortOrder: TrackSortOrder): Promise<void> {
 
 export const useAppShellStore = create<AppShellState>((set) => ({
   libraryFilter: 'tracks',
+  librarySourceFilter: 'all',
   librarySortOrder: 'title_asc',
   selectedArtist: null,
   selectedAlbum: null,
@@ -75,6 +79,8 @@ export const useAppShellStore = create<AppShellState>((set) => ({
       selectedArtist: null,
       selectedAlbum: null,
     }),
+
+  setLibrarySourceFilter: (librarySourceFilter) => set({ librarySourceFilter }),
 
   setLibrarySortOrder: (librarySortOrder) => {
     sortOrderRevision += 1;

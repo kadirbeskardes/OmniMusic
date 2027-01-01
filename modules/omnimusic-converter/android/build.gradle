@@ -1,0 +1,31 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.omnimusic.converter'
+version = '0.1.0'
+
+android {
+  namespace "com.omnimusic.converter"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
+
+dependencies {
+  def androidxMedia3Version = "1.9.1"
+  implementation "androidx.media3:media3-transformer:$androidxMedia3Version"
+  implementation "androidx.media3:media3-effect:$androidxMedia3Version"
+  implementation "androidx.media3:media3-muxer:$androidxMedia3Version"
+  implementation "androidx.media3:media3-common:$androidxMedia3Version"
+
+  testImplementation 'junit:junit:4.13.2'
+}

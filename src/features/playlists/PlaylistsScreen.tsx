@@ -5,13 +5,15 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
 import { FeedbackBanner } from '@/components/FeedbackBanner';
+import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { STRINGS } from '@/constants/strings';
 import { formatDurationMs } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
-import type { PlaylistSummary } from '@/types/music';
+import type { PlaylistSummary, Track } from '@/types/music';
 
 export function PlaylistsScreen() {
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -23,10 +25,14 @@ export function PlaylistsScreen() {
   const [renameName, setRenameName] = useState('');
   const [renameDescription, setRenameDescription] = useState('');
   const [showAddTracksModal, setShowAddTracksModal] = useState(false);
+  const [modalSearchQuery, setModalSearchQuery] = useState('');
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistSummary | null>(null);
+  const [managedTrack, setManagedTrack] = useState<Track | null>(null);
+  const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const playlists = useLibraryStore((state) => state.playlists);
+  const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
   const activePlaylistId = useLibraryStore((state) => state.activePlaylistId);
   const activePlaylistTracks = useLibraryStore((state) => state.activePlaylistTracks);
   const statusMessage = useLibraryStore((state) => state.statusMessage);
@@ -53,6 +59,23 @@ export function PlaylistsScreen() {
     () => new Set(activePlaylistTracks.map((item) => item.id)),
     [activePlaylistTracks],
   );
+  const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
+  const totalPlaylistDurationMs = useMemo(
+    () => activePlaylistTracks.reduce((sum, item) => sum + (item.durationMs ?? 0), 0),
+    [activePlaylistTracks],
+  );
+  const filteredModalTracks = useMemo(() => {
+    const q = modalSearchQuery.trim().toLocaleLowerCase('tr');
+    if (!q) {
+      return tracks;
+    }
+    return tracks.filter(
+      (item) =>
+        item.title.toLocaleLowerCase('tr').includes(q) ||
+        (item.artist ?? '').toLocaleLowerCase('tr').includes(q) ||
+        (item.album ?? '').toLocaleLowerCase('tr').includes(q),
+    );
+  }, [modalSearchQuery, tracks]);
 
   const handleCreatePlaylist = async () => {
     const trimmed = newName.trim();
@@ -97,6 +120,7 @@ export function PlaylistsScreen() {
     setIsRenaming(false);
     setFormError(null);
     setShowAddTracksModal(false);
+    setModalSearchQuery('');
     closePlaylist();
   };
 
@@ -183,7 +207,12 @@ export function PlaylistsScreen() {
                   <Text style={styles.detailDescription}>{activePlaylist.description}</Text>
                 ) : null}
                 <Text style={styles.detailCount}>
-                  {STRINGS.common.trackCount(activePlaylistTracks.length)}
+                  {totalPlaylistDurationMs > 0
+                    ? STRINGS.playlists.playlistDurationLabel(
+                        activePlaylistTracks.length,
+                        formatDurationMs(totalPlaylistDurationMs),
+                      )
+                    : STRINGS.common.trackCount(activePlaylistTracks.length)}
                 </Text>
               </View>
             )}
@@ -258,6 +287,7 @@ export function PlaylistsScreen() {
                   >
                     <Pressable
                       onPress={() => void playTrack(track, activePlaylistTracks)}
+                      onLongPress={() => setManagedTrack(track)}
                       accessibilityRole="button"
                       accessibilityState={{ selected: isActive }}
                       accessibilityLabel={STRINGS.accessibility.trackRow(track.title, artistName)}
@@ -322,14 +352,26 @@ export function PlaylistsScreen() {
             visible={showAddTracksModal}
             transparent
             animationType="fade"
-            onRequestClose={() => setShowAddTracksModal(false)}
+            onRequestClose={() => {
+              setShowAddTracksModal(false);
+              setModalSearchQuery('');
+            }}
           >
-            <View style={styles.modalBackdrop}>
-              <View style={styles.modalCard}>
+            <Pressable
+              style={styles.modalBackdrop}
+              onPress={() => {
+                setShowAddTracksModal(false);
+                setModalSearchQuery('');
+              }}
+            >
+              <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
                 <View style={styles.modalHeader}>
                   <Text style={styles.modalTitle}>{STRINGS.playlists.addFromLibraryTitle}</Text>
                   <Pressable
-                    onPress={() => setShowAddTracksModal(false)}
+                    onPress={() => {
+                      setShowAddTracksModal(false);
+                      setModalSearchQuery('');
+                    }}
                     accessibilityRole="button"
                     accessibilityLabel={STRINGS.playlists.closeButton}
                     style={styles.iconAction}
@@ -338,7 +380,17 @@ export function PlaylistsScreen() {
                   </Pressable>
                 </View>
 
-                {tracks.length === 0 ? (
+                {tracks.length > 0 ? (
+                  <TextInput
+                    value={modalSearchQuery}
+                    onChangeText={setModalSearchQuery}
+                    placeholder={STRINGS.playlists.searchTracksPlaceholder}
+                    placeholderTextColor={COLORS.textMuted}
+                    style={styles.input}
+                  />
+                ) : null}
+
+                {filteredModalTracks.length === 0 ? (
                   <Text style={styles.modalEmptyText}>
                     {STRINGS.playlists.noLibraryTracksDescription}
                   </Text>
@@ -347,7 +399,7 @@ export function PlaylistsScreen() {
                     style={styles.modalList}
                     contentContainerStyle={styles.modalListContent}
                   >
-                    {tracks.map((track) => {
+                    {filteredModalTracks.map((track) => {
                       const alreadyAdded = activePlaylistTrackIdSet.has(track.id);
                       const artistName = track.artist ?? STRINGS.common.unknownArtist;
                       return (
@@ -387,8 +439,8 @@ export function PlaylistsScreen() {
                     })}
                   </ScrollView>
                 )}
-              </View>
-            </View>
+              </Pressable>
+            </Pressable>
           </Modal>
         </View>
       ) : (
@@ -505,8 +557,8 @@ export function PlaylistsScreen() {
         animationType="fade"
         onRequestClose={() => setPendingDeletePlaylist(null)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setPendingDeletePlaylist(null)}>
+          <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
             <Text style={styles.modalTitle}>{STRINGS.playlists.deleteConfirmTitle}</Text>
             <Text style={styles.modalEmptyText}>
               {pendingDeletePlaylist
@@ -531,9 +583,24 @@ export function PlaylistsScreen() {
                 />
               </View>
             </View>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
+
+      <TrackManagementModal
+        visible={managedTrack !== null}
+        track={managedTrack}
+        isFavorite={managedTrack ? favoriteSet.has(managedTrack.id) : false}
+        onClose={() => setManagedTrack(null)}
+        onAddToPlaylist={setPlaylistModalTrack}
+        onPlayTrack={(target) => void playTrack(target, activePlaylistTracks)}
+      />
+
+      <PlaylistPickerModal
+        visible={playlistModalTrack !== null}
+        track={playlistModalTrack}
+        onClose={() => setPlaylistModalTrack(null)}
+      />
     </ScreenContainer>
   );
 }

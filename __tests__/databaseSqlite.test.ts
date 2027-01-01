@@ -21,6 +21,7 @@ import {
 import { deleteSetting, getSetting, setSetting } from '@/database/settingsRepository';
 import {
   clearPlayHistory,
+  deleteTracksByIds,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
@@ -33,6 +34,7 @@ import {
   searchTracks,
   toggleFavoriteTrack,
   updateTrackDurationIfMissing,
+  updateTrackMetadata,
   upsertTracks,
 } from '@/database/trackRepository';
 
@@ -441,6 +443,112 @@ describe('SQLite real-engine migrations and repositories', () => {
       expect(await getSetting(db, 'library.sortOrder')).toBe('artist_asc');
       await deleteSetting(db, 'library.sortOrder');
       expect(await getSetting(db, 'library.sortOrder')).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('distinguishes albums with identical names across artists, updates track metadata, and deletes tracks atomically', async () => {
+    const db = new RealSqliteExecutor();
+    try {
+      await migrateDatabase(db);
+
+      const saved = await upsertTracks(
+        db,
+        [
+          {
+            providerId: 'local_file',
+            providerContentId: 'hits-1.mp3',
+            title: 'Track One',
+            artist: 'Artist One',
+            album: 'Greatest Hits',
+            durationMs: 120_000,
+            artworkUri: null,
+            localUri: 'file:///hits-1.mp3',
+            playbackMode: 'local_file',
+          },
+          {
+            providerId: 'local_file',
+            providerContentId: 'hits-2.mp3',
+            title: 'Track Two',
+            artist: 'Artist Two',
+            album: 'Greatest Hits',
+            durationMs: 140_000,
+            artworkUri: null,
+            localUri: 'file:///hits-2.mp3',
+            playbackMode: 'local_file',
+          },
+          {
+            providerId: 'local_file',
+            providerContentId: 'single-a.mp3',
+            title: 'Loose Track',
+            artist: 'Artist One',
+            album: '',
+            durationMs: 90_000,
+            artworkUri: null,
+            localUri: 'file:///loose.mp3',
+            playbackMode: 'local_file',
+          },
+          {
+            providerId: 'local_file',
+            providerContentId: 'single-b.mp3',
+            title: 'Another Loose Track',
+            artist: 'Artist Two',
+            album: null,
+            durationMs: 95_000,
+            artworkUri: null,
+            localUri: 'file:///loose2.mp3',
+            playbackMode: 'local_file',
+          },
+        ],
+        '2026-12-06T09:00:00Z',
+      );
+
+      const albums = await getAlbumsSummary(db, 'Bilinmeyen Albüm');
+      expect(albums).toEqual([
+        { title: 'Greatest Hits', artist: 'Artist One', trackCount: 1 },
+        { title: 'Greatest Hits', artist: 'Artist Two', trackCount: 1 },
+        { title: 'Bilinmeyen Albüm', artist: null, trackCount: 2 },
+      ]);
+
+      const firstTrack = saved[0]!;
+      await expect(
+        updateTrackMetadata(db, firstTrack.id, { title: '   ', artist: 'X', album: 'Y' }),
+      ).rejects.toThrow('Track title cannot be empty.');
+
+      const updated = await updateTrackMetadata(
+        db,
+        firstTrack.id,
+        { title: '  Updated Title  ', artist: '  Artist Updated ', album: '  ' },
+        '2026-12-06T09:05:00Z',
+      );
+      expect(updated).toMatchObject({
+        id: firstTrack.id,
+        title: 'Updated Title',
+        artist: 'Artist Updated',
+        album: null,
+        updatedAt: '2026-12-06T09:05:00Z',
+      });
+      expect(
+        await updateTrackMetadata(db, 'missing_id', {
+          title: 'Missing',
+          artist: null,
+          album: null,
+        }),
+      ).toBeNull();
+
+      const playlist = await createPlaylist(db, 'Mix', null, '2026-12-06T09:06:00Z');
+      await addTrackToPlaylist(db, playlist.id, firstTrack.id, '2026-12-06T09:06:00Z');
+      await toggleFavoriteTrack(db, firstTrack.id, '2026-12-06T09:06:00Z');
+      await recordPlayHistory(db, firstTrack.id, 10_000, '2026-12-06T09:06:00Z');
+
+      expect(await deleteTracksByIds(db, [])).toBe(0);
+      expect(await deleteTracksByIds(db, [firstTrack.id, firstTrack.id, ' '])).toBe(1);
+
+      expect((await getAllTracks(db)).map((item) => item.id)).not.toContain(firstTrack.id);
+      expect(await getFavoriteTrackIds(db)).toEqual([]);
+      expect(await getPlayHistoryItems(db, 10)).toEqual([]);
+      expect(await getPlaylistTracks(db, playlist.id)).toEqual([]);
     } finally {
       db.close();
     }

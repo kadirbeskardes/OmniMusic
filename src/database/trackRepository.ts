@@ -280,11 +280,19 @@ export async function getAlbumsSummary(
 ): Promise<AlbumSummary[]> {
   const rows = await db.getAllAsync<AlbumCountRow>(
     `SELECT NULLIF(TRIM(album), '') AS album_title,
-            MAX(NULLIF(TRIM(artist), '')) AS artist_name,
+            CASE
+              WHEN NULLIF(TRIM(album), '') IS NULL THEN NULL
+              ELSE NULLIF(TRIM(artist), '')
+            END AS artist_name,
             COUNT(*) AS track_count
      FROM tracks
-     GROUP BY COALESCE(NULLIF(TRIM(album), ''), '')
-     ORDER BY COALESCE(NULLIF(TRIM(album), ''), 'zzzz') COLLATE NOCASE ASC`,
+     GROUP BY COALESCE(NULLIF(TRIM(album), ''), ''),
+              CASE
+                WHEN NULLIF(TRIM(album), '') IS NULL THEN ''
+                ELSE COALESCE(NULLIF(TRIM(artist), ''), '')
+              END
+     ORDER BY COALESCE(NULLIF(TRIM(album), ''), 'zzzz') COLLATE NOCASE ASC,
+              COALESCE(artist_name, 'zzzz') COLLATE NOCASE ASC`,
     [],
   );
   return rows.map((row) => ({
@@ -292,6 +300,60 @@ export async function getAlbumsSummary(
     artist: row.artist_name,
     trackCount: row.track_count,
   }));
+}
+
+export interface UpdateTrackMetadataInput {
+  readonly title: string;
+  readonly artist: string | null;
+  readonly album: string | null;
+}
+
+export async function updateTrackMetadata(
+  db: SqlExecutor,
+  trackId: string,
+  metadata: UpdateTrackMetadataInput,
+  nowIso: string = new Date().toISOString(),
+): Promise<Track | null> {
+  const trimmedTitle = metadata.title.trim();
+  if (!trimmedTitle) {
+    throw new Error('Track title cannot be empty.');
+  }
+  const cleanArtist = metadata.artist?.trim() || null;
+  const cleanAlbum = metadata.album?.trim() || null;
+
+  await db.runAsync(
+    `UPDATE tracks
+     SET title = ?,
+         artist = ?,
+         album = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [trimmedTitle, cleanArtist, cleanAlbum, nowIso, trackId],
+  );
+
+  const row = await db.getFirstAsync<TrackRow>('SELECT * FROM tracks WHERE id = ? LIMIT 1', [
+    trackId,
+  ]);
+  return row ? mapTrackRow(row) : null;
+}
+
+export async function deleteTracksByIds(
+  db: SqlExecutor,
+  trackIds: readonly string[],
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(trackIds.filter((id) => id.trim().length > 0)));
+  if (uniqueIds.length === 0) {
+    return 0;
+  }
+
+  let deletedCount = 0;
+  await db.withTransactionAsync(async () => {
+    for (const id of uniqueIds) {
+      const result = await db.runAsync('DELETE FROM tracks WHERE id = ?', [id]);
+      deletedCount += result.changes;
+    }
+  });
+  return deletedCount;
 }
 
 export async function updateTrackDurationIfMissing(

@@ -339,4 +339,95 @@ describe('usePlaybackStore', () => {
     await usePlaybackStore.getState().seekToMs(-500);
     expect(localPlaybackService.seekToSeconds).toHaveBeenLastCalledWith(0);
   });
+
+  it('supports clearQueue, syncUpdatedTrack, batch removeTracksFromQueue, and paused skips', async () => {
+    await usePlaybackStore.getState().playTrack(TRACK_A, [TRACK_A, TRACK_B, TRACK_C]);
+
+    const updatedA: Track = {
+      ...TRACK_A,
+      title: 'Track A (Remastered)',
+      artist: 'New Artist',
+    };
+    usePlaybackStore.getState().syncUpdatedTrack(updatedA);
+    expect(usePlaybackStore.getState().currentTrack).toEqual(updatedA);
+    expect(usePlaybackStore.getState().queue[0]).toEqual(updatedA);
+    expect(usePlaybackStore.getState().originalQueue[0]).toEqual(updatedA);
+    expect(localPlaybackService.updateLockScreenMetadata).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Track A (Remastered)', artist: 'New Artist' }),
+    );
+
+    // Pause before removing active track so skipToIndex receives shouldPlay=false
+    usePlaybackStore.getState().togglePlayPause();
+    expect(usePlaybackStore.getState().isPlaying).toBe(false);
+
+    await usePlaybackStore.getState().removeTracksFromQueue(['trk_a', 'trk_c']);
+    expect(usePlaybackStore.getState().queue.map((item) => item.id)).toEqual(['trk_b']);
+    expect(usePlaybackStore.getState().currentTrack?.id).toBe('trk_b');
+    expect(localPlaybackService.skipToIndex).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ title: 'Track B' }),
+      false,
+    );
+
+    usePlaybackStore.getState().clearQueue();
+    expect(localPlaybackService.dispose).toHaveBeenCalled();
+    expect(usePlaybackStore.getState()).toMatchObject({
+      queue: [],
+      originalQueue: [],
+      currentIndex: -1,
+      currentTrack: null,
+      isPlaying: false,
+      positionMs: 0,
+      durationMs: 0,
+      errorMessage: null,
+    });
+  });
+
+  it('clears stale error on playing, keeps 0 position after end-of-queue finish, and guards repeat sync while active', async () => {
+    await usePlaybackStore.getState().playTrack(TRACK_A, [TRACK_A, TRACK_B]);
+
+    // Trigger playback error then recover via playing=true status
+    capturedStatusListener?.(makeStatus({ error: { message: 'Network stall', code: 500 } }));
+    expect(usePlaybackStore.getState().errorMessage).toBe(STRINGS.player.playbackFailed);
+
+    capturedStatusListener?.(makeStatus({ playing: true, currentTime: 10, duration: 120 }));
+    expect(usePlaybackStore.getState().errorMessage).toBeNull();
+
+    // Active track prevents loadPlaybackSettings from resetting native repeat mode
+    (getSetting as jest.Mock).mockImplementation(async (_db: unknown, key: string) =>
+      key === PLAYBACK_REPEAT_MODE_KEY ? 'all' : null,
+    );
+    const prevSetRepeatCalls = (localPlaybackService.setRepeatMode as jest.Mock).mock.calls.length;
+    await usePlaybackStore.getState().loadPlaybackSettings();
+    expect((localPlaybackService.setRepeatMode as jest.Mock).mock.calls.length).toBe(
+      prevSetRepeatCalls,
+    );
+
+    // End of queue with repeatMode='off' keeps positionMs at 0 even if idle status reports currentTime > 0
+    usePlaybackStore.setState({ repeatMode: 'off' });
+    capturedStatusListener?.(makeStatus({ didJustFinish: true, playing: false, currentTime: 120 }));
+    expect(usePlaybackStore.getState().positionMs).toBe(0);
+
+    capturedStatusListener?.(
+      makeStatus({ didJustFinish: false, playing: false, currentTime: 120 }),
+    );
+    expect(usePlaybackStore.getState().positionMs).toBe(0);
+
+    // single_lazy mode advances cleanly on finish
+    const lazyRemoteTrack: Track = {
+      ...TRACK_C,
+      localUri: null,
+      playbackMode: 'extracted_stream',
+      providerId: 'youtube_official',
+      providerContentId: 'dQw4w9WgXcQ',
+    };
+    await usePlaybackStore.getState().playTrack(TRACK_A, [TRACK_A, TRACK_B, lazyRemoteTrack]);
+    const loadCallsBeforeFinish = (localPlaybackService.loadQueueAndPlay as jest.Mock).mock.calls
+      .length;
+    capturedStatusListener?.(makeStatus({ didJustFinish: true, playing: false }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(localPlaybackService.loadQueueAndPlay).toHaveBeenCalledTimes(loadCallsBeforeFinish + 1);
+    expect(usePlaybackStore.getState().currentTrack?.id).toBe('trk_b');
+  });
 });

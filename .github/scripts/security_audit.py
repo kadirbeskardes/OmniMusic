@@ -280,6 +280,7 @@ def check_source_sast(report_path: str | None) -> int:
         pathlib.Path('app.config.ts'),
         pathlib.Path('modules/omnimusic-updater/index.ts'),
         pathlib.Path('modules/omnimusic-extractor/index.ts'),
+        pathlib.Path('modules/omnimusic-converter/index.ts'),
         *sorted(pathlib.Path('src').rglob('*.ts')),
         *sorted(pathlib.Path('src').rglob('*.tsx')),
         *sorted(pathlib.Path('plugins').rglob('*.js')),
@@ -308,7 +309,11 @@ def check_source_sast(report_path: str | None) -> int:
                 if pattern.search(text):
                     errors.append(f'Banned provider pattern ({name}) found in {rel}')
 
-        if rel.startswith('src/providers/') or rel.startswith('src/services/updater/'):
+        if (
+            rel.startswith('src/providers/')
+            or rel.startswith('src/services/updater/')
+            or rel.startswith('src/services/converter/')
+        ):
             if EXPLICIT_ANY_RE.search(text):
                 errors.append(f'Explicit "any" type disallowed in security-critical module: {rel}')
 
@@ -321,72 +326,70 @@ def check_source_sast(report_path: str | None) -> int:
                     if 'SELECT COUNT(*) AS count FROM ${table}' not in line:
                         errors.append(f'Possible dynamic SQL interpolation in {rel}:{line_no}')
 
-    kotlin_root = pathlib.Path('modules/omnimusic-updater/android/src/main')
-    kotlin_files = sorted(kotlin_root.rglob('*.kt')) if kotlin_root.is_dir() else []
-    if not kotlin_files:
-        errors.append('Expected Kotlin updater source files under modules/omnimusic-updater/android/src/main')
-
-    combined_kotlin = ''
-    for path in kotlin_files:
-        files_scanned += 1
-        text = path.read_text(encoding='utf-8', errors='ignore')
-        combined_kotlin += '\n' + text
-        rel = path.as_posix()
-        for name, pattern in SECRET_PATTERNS:
-            if pattern.search(text):
-                errors.append(f'Secret pattern ({name}) matched in {rel}')
-        for name, pattern in KOTLIN_DANGEROUS_SINKS:
-            if pattern.search(text):
-                errors.append(f'Dangerous Kotlin sink ({name}) matched in {rel}')
-        if CLEARTEXT_HTTP_PATTERN.search(text):
-            errors.append(f'Cleartext http:// URL found in Kotlin module: {rel}')
-
-    required_kotlin_guards = (
-        'RECEIVER_NOT_EXPORTED',
-        'instanceFollowRedirects = false',
-        'HttpsURLConnection',
-        'expectedVersionCode',
-        'canonicalPath',
-        'constantTimeEquals',
-        'UpdaterSecurityValidator.validateHttpsTarget',
-        'UpdaterSecurityValidator.validateResolvedAddresses',
-        'UpdaterSecurityValidator.validateApkZipEntries',
+    kotlin_modules: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+        (
+            'updater',
+            'modules/omnimusic-updater/android/src/main',
+            (
+                'RECEIVER_NOT_EXPORTED',
+                'instanceFollowRedirects = false',
+                'HttpsURLConnection',
+                'expectedVersionCode',
+                'canonicalPath',
+                'constantTimeEquals',
+                'UpdaterSecurityValidator.validateHttpsTarget',
+                'UpdaterSecurityValidator.validateResolvedAddresses',
+                'UpdaterSecurityValidator.validateApkZipEntries',
+            ),
+        ),
+        (
+            'extractor',
+            'modules/omnimusic-extractor/android/src/main',
+            (
+                'ExtractorSecurityValidator.validateHttpsUrl',
+                'ExtractorSecurityValidator.validateResolvedAddresses',
+                'SsrfSafeDns',
+                'followSslRedirects(false)',
+            ),
+        ),
+        (
+            'converter',
+            'modules/omnimusic-converter/android/src/main',
+            (
+                'LocalConversionSecurityValidator.validateLocalSourceUri',
+                'LocalConversionSecurityValidator.resolveConfinementPaths',
+                'LocalConversionSecurityValidator.hasSufficientStorage',
+                'LocalConversionSecurityValidator.evaluateBatteryPolicy',
+                'setRemoveVideo(true)',
+            ),
+        ),
     )
-    for guard in required_kotlin_guards:
-        if guard not in combined_kotlin:
-            errors.append(f'Missing required Kotlin updater security guard: {guard}')
 
-    extractor_kotlin_root = pathlib.Path('modules/omnimusic-extractor/android/src/main')
-    extractor_kotlin_files = (
-        sorted(extractor_kotlin_root.rglob('*.kt')) if extractor_kotlin_root.is_dir() else []
-    )
-    if not extractor_kotlin_files:
-        errors.append('Expected Kotlin extractor source files under modules/omnimusic-extractor/android/src/main')
+    for module_label, root_rel, required_guards in kotlin_modules:
+        kotlin_root = pathlib.Path(root_rel)
+        kotlin_files = sorted(kotlin_root.rglob('*.kt')) if kotlin_root.is_dir() else []
+        if not kotlin_files:
+            errors.append(f'Expected Kotlin {module_label} source files under {root_rel}')
+            continue
 
-    combined_extractor_kotlin = ''
-    for path in extractor_kotlin_files:
-        files_scanned += 1
-        text = path.read_text(encoding='utf-8', errors='ignore')
-        combined_extractor_kotlin += '\n' + text
-        rel = path.as_posix()
-        for name, pattern in SECRET_PATTERNS:
-            if pattern.search(text):
-                errors.append(f'Secret pattern ({name}) matched in {rel}')
-        for name, pattern in KOTLIN_DANGEROUS_SINKS:
-            if pattern.search(text):
-                errors.append(f'Dangerous Kotlin sink ({name}) matched in {rel}')
-        if CLEARTEXT_HTTP_PATTERN.search(text):
-            errors.append(f'Cleartext http:// URL found in Kotlin extractor module: {rel}')
+        combined_kotlin = ''
+        for path in kotlin_files:
+            files_scanned += 1
+            text = path.read_text(encoding='utf-8', errors='ignore')
+            combined_kotlin += '\n' + text
+            rel = path.as_posix()
+            for name, pattern in SECRET_PATTERNS:
+                if pattern.search(text):
+                    errors.append(f'Secret pattern ({name}) matched in {rel}')
+            for name, pattern in KOTLIN_DANGEROUS_SINKS:
+                if pattern.search(text):
+                    errors.append(f'Dangerous Kotlin sink ({name}) matched in {rel}')
+            if CLEARTEXT_HTTP_PATTERN.search(text):
+                errors.append(f'Cleartext http:// URL found in Kotlin {module_label} module: {rel}')
 
-    required_extractor_guards = (
-        'ExtractorSecurityValidator.validateHttpsUrl',
-        'ExtractorSecurityValidator.validateResolvedAddresses',
-        'SsrfSafeDns',
-        'followSslRedirects(false)',
-    )
-    for guard in required_extractor_guards:
-        if guard not in combined_extractor_kotlin:
-            errors.append(f'Missing required Kotlin extractor security guard: {guard}')
+        for guard in required_guards:
+            if guard not in combined_kotlin:
+                errors.append(f'Missing required Kotlin {module_label} security guard: {guard}')
 
     for py_script in sorted(pathlib.Path('.github/scripts').glob('*.py')):
         files_scanned += 1

@@ -1,7 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyStateCard } from '@/components/EmptyStateCard';
@@ -28,8 +36,10 @@ function getRepeatLabel(mode: RepeatMode): string {
 
 export function PlayerScreen() {
   const navigation = useNavigation();
+  const { height: windowHeight } = useWindowDimensions();
   const [showQueue, setShowQueue] = useState(false);
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
+  const artworkMaxWidth = windowHeight < 700 ? 210 : 280;
 
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
   const libraryStatusMessage = useLibraryStore((state) => state.statusMessage);
@@ -57,6 +67,7 @@ export function PlayerScreen() {
   const playFromQueueIndex = usePlaybackStore((state) => state.playFromQueueIndex);
   const moveQueueItem = usePlaybackStore((state) => state.moveQueueItem);
   const removeFromQueue = usePlaybackStore((state) => state.removeFromQueue);
+  const clearQueue = usePlaybackStore((state) => state.clearQueue);
   const clearError = usePlaybackStore((state) => state.clearError);
 
   const effectiveDurationMs = durationMs > 0 ? durationMs : (currentTrack?.durationMs ?? 0);
@@ -147,6 +158,20 @@ export function PlayerScreen() {
           contentContainerStyle={styles.queueContent}
           showsVerticalScrollIndicator={false}
         >
+          <View style={styles.queueTopActions}>
+            <Pressable
+              onPress={clearQueue}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.clearQueueButton}
+              style={({ pressed }) => [
+                styles.clearQueueBtn,
+                pressed ? styles.controlPressed : null,
+              ]}
+            >
+              <Ionicons name="trash-outline" size={16} color={COLORS.error} />
+              <Text style={styles.clearQueueText}>{STRINGS.player.clearQueueButton}</Text>
+            </Pressable>
+          </View>
           {queue.map((item, index) => {
             const isCurrent = index === currentIndex;
             const artist = item.artist ?? STRINGS.common.unknownArtist;
@@ -218,11 +243,15 @@ export function PlayerScreen() {
           contentContainerStyle={styles.playerContent}
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.artworkCard}>
+          <View style={[styles.artworkCard, { maxWidth: artworkMaxWidth }]}>
             {currentTrack?.artworkUri ? (
               <Image source={{ uri: currentTrack.artworkUri }} style={styles.artworkImage} />
             ) : (
-              <Ionicons name="musical-notes" size={72} color={COLORS.accent} />
+              <Ionicons
+                name={currentTrack?.playbackMode === 'local_file' ? 'musical-notes' : 'radio'}
+                size={68}
+                color={COLORS.accent}
+              />
             )}
           </View>
 
@@ -236,6 +265,15 @@ export function PlayerScreen() {
             <Text style={styles.trackAlbum} numberOfLines={1}>
               {currentTrack?.album ?? STRINGS.common.unknownAlbum}
             </Text>
+            {currentTrack ? (
+              <View style={styles.sourceBadge}>
+                <Text style={styles.sourceBadgeText}>
+                  {currentTrack.playbackMode === 'local_file'
+                    ? STRINGS.providers.modeBadges.local_file
+                    : STRINGS.providers.modeBadges[currentTrack.playbackMode]}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
           {currentTrack ? (
@@ -443,6 +481,43 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.caption,
     color: COLORS.textMuted,
     textAlign: 'center',
+  },
+  sourceBadge: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    marginTop: SPACING.xs,
+    paddingHorizontal: SPACING.sm + 4,
+    paddingVertical: 2,
+  },
+  sourceBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  queueTopActions: {
+    alignItems: 'flex-end',
+    marginBottom: SPACING.sm,
+  },
+  clearQueueBtn: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: SPACING.xs,
+    minHeight: 36,
+    paddingHorizontal: SPACING.md,
+  },
+  clearQueueText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.error,
+    fontWeight: '700',
+  },
+  controlPressed: {
+    opacity: 0.78,
   },
   quickActionsRow: {
     alignItems: 'center',
