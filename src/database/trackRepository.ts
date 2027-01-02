@@ -4,6 +4,9 @@ import type {
   ArtistSummary,
   DatabaseInspection,
   DatabaseTableCount,
+  DuplicateTrackGroup,
+  ListeningStats,
+  MostPlayedTrackItem,
   PlaybackMode,
   PlayHistoryTrackItem,
   Track,
@@ -416,6 +419,16 @@ interface HistoryJoinedRow extends TrackRow {
   readonly position_ms: number | null;
 }
 
+interface MostPlayedJoinedRow extends TrackRow {
+  readonly play_count: number;
+  readonly last_played_at: string;
+}
+
+interface ListeningStatsRow {
+  readonly total_plays: number;
+  readonly unique_tracks_played: number;
+}
+
 /**
  * Sorts a list of tracks according to the selected library/search sort mode.
  */
@@ -515,6 +528,111 @@ export async function getPlayHistoryItems(
 
 export async function clearPlayHistory(db: SqlExecutor): Promise<void> {
   await db.runAsync('DELETE FROM play_history', []);
+}
+
+export async function getMostPlayedTracks(
+  db: SqlExecutor,
+  limit: number = 10,
+): Promise<MostPlayedTrackItem[]> {
+  const rows = await db.getAllAsync<MostPlayedJoinedRow>(
+    `SELECT t.*,
+            COUNT(h.id) AS play_count,
+            MAX(h.played_at) AS last_played_at
+     FROM play_history h
+     INNER JOIN tracks t ON t.id = h.track_id
+     GROUP BY t.id
+     ORDER BY play_count DESC, last_played_at DESC
+     LIMIT ?`,
+    [limit],
+  );
+  return rows.map((row) => ({
+    track: mapTrackRow(row),
+    playCount: row.play_count,
+    lastPlayedAt: row.last_played_at,
+  }));
+}
+
+export async function getListeningStats(db: SqlExecutor): Promise<ListeningStats> {
+  const row = await db.getFirstAsync<ListeningStatsRow>(
+    `SELECT COUNT(*) AS total_plays,
+            COUNT(DISTINCT track_id) AS unique_tracks_played
+     FROM play_history`,
+    [],
+  );
+  return {
+    totalPlays: row?.total_plays ?? 0,
+    uniqueTracksPlayed: row?.unique_tracks_played ?? 0,
+  };
+}
+
+function normalizeDuplicateToken(value: string | null | undefined): string {
+  return (value ?? '')
+    .toLocaleLowerCase('tr')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Finds groups of likely duplicate tracks in the library (matching normalized title+artist
+ * or identical localUri) so users can inspect and prune redundant rows safely.
+ */
+export function findDuplicateTrackGroups(
+  tracks: readonly Track[],
+  favoriteTrackIds: readonly string[] = [],
+): DuplicateTrackGroup[] {
+  const favoriteSet = new Set(favoriteTrackIds);
+  const bySignature = new Map<string, Track[]>();
+
+  for (const track of tracks) {
+    const normTitle = normalizeDuplicateToken(track.title);
+    const normArtist = normalizeDuplicateToken(track.artist);
+    if (!normTitle) {
+      continue;
+    }
+    const key = `${normTitle}::${normArtist}`;
+    const existing = bySignature.get(key);
+    if (existing) {
+      existing.push(track);
+    } else {
+      bySignature.set(key, [track]);
+    }
+  }
+
+  const groups: DuplicateTrackGroup[] = [];
+  for (const [key, candidates] of bySignature.entries()) {
+    if (candidates.length < 2) {
+      continue;
+    }
+    // Keep the most valuable copy first: favorited > local_file > has duration > most recently updated
+    const sorted = [...candidates].sort((a, b) => {
+      const favDiff = Number(favoriteSet.has(b.id)) - Number(favoriteSet.has(a.id));
+      if (favDiff !== 0) {
+        return favDiff;
+      }
+      const localDiff =
+        Number(b.playbackMode === 'local_file') - Number(a.playbackMode === 'local_file');
+      if (localDiff !== 0) {
+        return localDiff;
+      }
+      const durDiff = Number((b.durationMs ?? 0) > 0) - Number((a.durationMs ?? 0) > 0);
+      if (durDiff !== 0) {
+        return durDiff;
+      }
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+    const primary = sorted[0]!;
+    groups.push({
+      key,
+      title: primary.title,
+      artist: primary.artist,
+      tracks: sorted,
+    });
+  }
+
+  groups.sort((a, b) => a.title.localeCompare(b.title, 'tr', { sensitivity: 'base' }));
+  return groups;
 }
 
 export async function getDatabaseInspection(

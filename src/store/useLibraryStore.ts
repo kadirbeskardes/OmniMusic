@@ -7,6 +7,7 @@ import {
   addTrackToPlaylist as addTrackToPlaylistRow,
   createPlaylist as createPlaylistRow,
   deletePlaylist as deletePlaylistRow,
+  duplicatePlaylist as duplicatePlaylistRow,
   getAllPlaylists,
   getPlaylistTracks,
   moveTrackInPlaylist as moveTrackInPlaylistRow,
@@ -21,6 +22,8 @@ import {
   getArtistsSummary,
   getFavoriteTrackIds,
   getFavoriteTracks,
+  getListeningStats,
+  getMostPlayedTracks,
   getPlayHistoryItems,
   getRecentTracks,
   toggleFavoriteTrack,
@@ -30,6 +33,13 @@ import {
 } from '@/database/trackRepository';
 import { providerResultToUpsertTrackInput } from '@/providers/catalogTrackMapper';
 import type { ProviderResult } from '@/providers/types';
+import {
+  BackupValidationError,
+  exportLibraryBackupToDevice,
+  exportPlaylistAsM3u,
+  pickAndReadBackupJson,
+  restoreLibraryBackupIntoDatabase,
+} from '@/services/backupService';
 import {
   findMissingAppLocalTrackIds,
   pickAndStageLocalAudioFiles,
@@ -44,9 +54,13 @@ import { notifyPlaybackTracksRemoved, notifyPlaybackTrackUpdated } from '@/store
 import type {
   AlbumSummary,
   ArtistSummary,
+  BackupExportResult,
+  BackupImportResult,
   DocumentImportResult,
+  ListeningStats,
   MediaPermissionState,
   MediaScanResult,
+  MostPlayedTrackItem,
   PlayHistoryTrackItem,
   PlaylistSummary,
   Track,
@@ -58,6 +72,8 @@ interface LibraryState {
   readonly albums: readonly AlbumSummary[];
   readonly recentTracks: readonly Track[];
   readonly playHistory: readonly PlayHistoryTrackItem[];
+  readonly mostPlayedTracks: readonly MostPlayedTrackItem[];
+  readonly listeningStats: ListeningStats;
   readonly favoriteTrackIds: readonly string[];
   readonly favoriteTracks: readonly Track[];
   readonly playlists: readonly PlaylistSummary[];
@@ -68,6 +84,8 @@ interface LibraryState {
   readonly isInitializing: boolean;
   readonly isScanning: boolean;
   readonly isImporting: boolean;
+  readonly isBackingUp: boolean;
+  readonly isRestoring: boolean;
   readonly initialized: boolean;
   readonly statusMessage: string | null;
   readonly errorMessage: string | null;
@@ -114,6 +132,10 @@ interface LibraryState {
     fromIndex: number,
     toIndex: number,
   ) => Promise<void>;
+  readonly duplicatePlaylist: (playlistId: string) => Promise<PlaylistSummary | null>;
+  readonly exportPlaylistM3u: (playlistId: string) => Promise<boolean>;
+  readonly exportLibraryBackup: () => Promise<BackupExportResult | null>;
+  readonly importLibraryBackup: () => Promise<BackupImportResult | null>;
   readonly clearMessages: () => void;
 }
 
@@ -134,6 +156,8 @@ async function loadLibrarySnapshot(activePlaylistId: string | null) {
       albums,
       recentTracks,
       playHistory,
+      mostPlayedTracks,
+      listeningStats,
       favoriteTrackIds,
       favoriteTracks,
       playlists,
@@ -144,6 +168,8 @@ async function loadLibrarySnapshot(activePlaylistId: string | null) {
       getAlbumsSummary(db, STRINGS.common.unknownAlbum),
       getRecentTracks(db, 10),
       getPlayHistoryItems(db, 50),
+      getMostPlayedTracks(db, 10),
+      getListeningStats(db),
       getFavoriteTrackIds(db),
       getFavoriteTracks(db),
       getAllPlaylists(db),
@@ -157,6 +183,8 @@ async function loadLibrarySnapshot(activePlaylistId: string | null) {
       albums,
       recentTracks,
       playHistory,
+      mostPlayedTracks,
+      listeningStats,
       favoriteTrackIds,
       favoriteTracks,
       playlists,
@@ -172,6 +200,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   albums: [],
   recentTracks: [],
   playHistory: [],
+  mostPlayedTracks: [],
+  listeningStats: { totalPlays: 0, uniqueTracksPlayed: 0 },
   favoriteTrackIds: [],
   favoriteTracks: [],
   playlists: [],
@@ -182,6 +212,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   isInitializing: false,
   isScanning: false,
   isImporting: false,
+  isBackingUp: false,
+  isRestoring: false,
   initialized: false,
   statusMessage: null,
   errorMessage: null,
@@ -670,6 +702,126 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
     } catch {
       set({ errorMessage: STRINGS.errors.libraryActionFailed });
+    }
+  },
+
+  duplicatePlaylist: async (playlistId) => {
+    const source = get().playlists.find((item) => item.id === playlistId);
+    if (!source) {
+      return null;
+    }
+    const copyName = `${source.name} (${STRINGS.playlists.playlistDuplicateSuffix})`;
+    try {
+      const created = await runWithDatabase((db) => duplicatePlaylistRow(db, playlistId, copyName));
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        statusMessage: created ? STRINGS.playlists.playlistDuplicated(created.name) : null,
+        errorMessage: null,
+      });
+      return created;
+    } catch {
+      set({ errorMessage: STRINGS.errors.libraryActionFailed });
+      return null;
+    }
+  },
+
+  exportPlaylistM3u: async (playlistId) => {
+    const target = get().playlists.find((item) => item.id === playlistId);
+    if (!target) {
+      return false;
+    }
+    try {
+      const playlistTracks = await runWithDatabase((db) => getPlaylistTracks(db, playlistId));
+      if (playlistTracks.length === 0) {
+        set({ errorMessage: STRINGS.playlists.m3uExportEmptyError });
+        return false;
+      }
+      const outcome = await exportPlaylistAsM3u(target.name, playlistTracks);
+      if (outcome.canceled || !outcome.fileName) {
+        return false;
+      }
+      set({
+        statusMessage: STRINGS.playlists.m3uExportedMessage(outcome.fileName),
+        errorMessage: null,
+      });
+      return true;
+    } catch {
+      set({ errorMessage: STRINGS.playlists.m3uExportFailedError });
+      return false;
+    }
+  },
+
+  exportLibraryBackup: async () => {
+    if (get().isBackingUp) {
+      return null;
+    }
+    set({ isBackingUp: true, errorMessage: null, statusMessage: null });
+    try {
+      const result = await runWithDatabase((db) => exportLibraryBackupToDevice(db));
+      if (result.canceled || !result.fileName) {
+        set({ isBackingUp: false });
+        return result;
+      }
+      set({
+        isBackingUp: false,
+        statusMessage: STRINGS.settings.exportSuccessMessage(
+          result.trackCount,
+          result.playlistCount,
+          result.fileName,
+        ),
+      });
+      return result;
+    } catch {
+      set({
+        isBackingUp: false,
+        errorMessage: STRINGS.settings.backupFailedError,
+      });
+      return null;
+    }
+  },
+
+  importLibraryBackup: async () => {
+    if (get().isRestoring) {
+      return null;
+    }
+    set({ isRestoring: true, errorMessage: null, statusMessage: null });
+    try {
+      const picked = await pickAndReadBackupJson();
+      if (picked.canceled || picked.text === null) {
+        set({ isRestoring: false });
+        return {
+          canceled: true,
+          importedTracks: 0,
+          restoredPlaylists: 0,
+          restoredFavorites: 0,
+          skippedItems: 0,
+        };
+      }
+      const result = await runWithDatabase((db) =>
+        restoreLibraryBackupIntoDatabase(db, picked.text ?? ''),
+      );
+      const snapshot = await loadLibrarySnapshot(get().activePlaylistId);
+      set({
+        ...snapshot,
+        isRestoring: false,
+        statusMessage: STRINGS.settings.importSuccessMessage(
+          result.importedTracks,
+          result.restoredPlaylists,
+          result.restoredFavorites,
+        ),
+        errorMessage: null,
+      });
+      return result;
+    } catch (error) {
+      set({
+        isRestoring: false,
+        errorMessage:
+          error instanceof BackupValidationError
+            ? STRINGS.settings.backupInvalidError
+            : STRINGS.settings.backupFailedError,
+      });
+      return null;
     }
   },
 }));

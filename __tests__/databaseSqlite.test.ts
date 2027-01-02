@@ -12,6 +12,7 @@ import {
   addTrackToPlaylist,
   createPlaylist,
   deletePlaylist,
+  duplicatePlaylist,
   getAllPlaylists,
   getPlaylistTracks,
   moveTrackInPlaylist,
@@ -22,12 +23,15 @@ import { deleteSetting, getSetting, setSetting } from '@/database/settingsReposi
 import {
   clearPlayHistory,
   deleteTracksByIds,
+  findDuplicateTrackGroups,
   getAlbumsSummary,
   getAllTracks,
   getArtistsSummary,
   getDatabaseInspection,
   getFavoriteTrackIds,
   getFavoriteTracks,
+  getListeningStats,
+  getMostPlayedTracks,
   getPlayHistoryItems,
   getRecentTracks,
   recordPlayHistory,
@@ -549,6 +553,107 @@ describe('SQLite real-engine migrations and repositories', () => {
       expect(await getFavoriteTrackIds(db)).toEqual([]);
       expect(await getPlayHistoryItems(db, 10)).toEqual([]);
       expect(await getPlaylistTracks(db, playlist.id)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('computes most-played tracks, listening stats, playlist duplication, and duplicate track detection', async () => {
+    const db = new RealSqliteExecutor();
+    try {
+      await migrateDatabase(db);
+
+      const tracks = await upsertTracks(
+        db,
+        [
+          {
+            providerId: 'local_file',
+            providerContentId: 'song-a.mp3',
+            title: 'Uzun İnce Bir Yoldayım',
+            artist: 'Aşık Veysel',
+            album: 'Klasikler',
+            durationMs: 210_000,
+            artworkUri: null,
+            localUri: 'file:///a.mp3',
+            playbackMode: 'local_file',
+          },
+          {
+            providerId: 'local_mediastore',
+            providerContentId: 'content://dup-a',
+            title: 'Uzun İnce Bir Yoldayım!',
+            artist: 'Aşık Veysel',
+            album: null,
+            durationMs: null,
+            artworkUri: null,
+            localUri: 'content://dup-a',
+            playbackMode: 'local_file',
+          },
+          {
+            providerId: 'local_file',
+            providerContentId: 'song-b.mp3',
+            title: 'Gülpembe',
+            artist: 'Barış Manço',
+            album: 'Sözüm Meclisten Dışarı',
+            durationMs: 285_000,
+            artworkUri: null,
+            localUri: 'file:///b.mp3',
+            playbackMode: 'local_file',
+          },
+        ],
+        '2026-12-06T10:00:00Z',
+      );
+      const [trackA, trackADup, trackB] = tracks;
+
+      await toggleFavoriteTrack(db, trackADup!.id, '2026-12-06T10:01:00Z');
+      await recordPlayHistory(db, trackB!.id, 0, '2026-12-06T10:02:00Z');
+      await recordPlayHistory(db, trackB!.id, 0, '2026-12-06T10:03:00Z');
+      await recordPlayHistory(db, trackA!.id, 0, '2026-12-06T10:04:00Z');
+
+      const mostPlayed = await getMostPlayedTracks(db, 5);
+      expect(mostPlayed).toHaveLength(2);
+      expect(mostPlayed[0]).toMatchObject({
+        playCount: 2,
+        track: expect.objectContaining({ id: trackB!.id }),
+      });
+      expect(mostPlayed[1]).toMatchObject({
+        playCount: 1,
+        track: expect.objectContaining({ id: trackA!.id }),
+      });
+
+      const stats = await getListeningStats(db);
+      expect(stats).toEqual({ totalPlays: 3, uniqueTracksPlayed: 2 });
+
+      const favIds = await getFavoriteTrackIds(db);
+      const dupGroups = findDuplicateTrackGroups(tracks, favIds);
+      expect(dupGroups).toHaveLength(1);
+      // Favorited duplicate is prioritized first so non-favorited copy is safely pruned.
+      expect(dupGroups[0]?.tracks.map((t) => t.id)).toEqual([trackADup!.id, trackA!.id]);
+
+      const sourcePlaylist = await createPlaylist(
+        db,
+        'Anadolu',
+        'Favoriler',
+        '2026-12-06T10:05:00Z',
+      );
+      await addTrackToPlaylist(db, sourcePlaylist.id, trackB!.id, '2026-12-06T10:06:00Z');
+      await addTrackToPlaylist(db, sourcePlaylist.id, trackA!.id, '2026-12-06T10:07:00Z');
+
+      const cloned = await duplicatePlaylist(
+        db,
+        sourcePlaylist.id,
+        'Anadolu (Kopya)',
+        '2026-12-06T10:08:00Z',
+      );
+      expect(cloned).toMatchObject({
+        name: 'Anadolu (Kopya)',
+        description: 'Favoriler',
+        trackCount: 2,
+      });
+      expect((await getPlaylistTracks(db, cloned!.id)).map((t) => t.id)).toEqual([
+        trackB!.id,
+        trackA!.id,
+      ]);
+      expect(await duplicatePlaylist(db, 'missing_pl', 'Copy')).toBeNull();
     } finally {
       db.close();
     }

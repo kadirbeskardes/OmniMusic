@@ -93,6 +93,7 @@ class LocalAudioPlaybackService {
   private loadedItems: PlaybackTrackMetadata[] = [];
   private activeIndex = 0;
   private audioModeConfigured = false;
+  private currentPlaybackRate = 1;
   private statusListener: StatusListener | null = null;
   private trackChangedListener: TrackChangedListener | null = null;
   private suppressTrackChanged = false;
@@ -162,6 +163,9 @@ class LocalAudioPlaybackService {
 
     if (this.playlist && hasSameQueueUris(this.loadedItems, items)) {
       this.playlist.loop = loopMode;
+      if (this.currentPlaybackRate !== 1) {
+        this.playlist.playbackRate = this.currentPlaybackRate;
+      }
       this.loadedItems = [...items];
 
       if (this.activeIndex !== safeIndex) {
@@ -190,6 +194,9 @@ class LocalAudioPlaybackService {
     });
 
     this.playlist = playlist;
+    if (this.currentPlaybackRate !== 1) {
+      playlist.playbackRate = this.currentPlaybackRate;
+    }
     this.loadedItems = [...items];
     this.activeIndex = safeIndex;
 
@@ -351,6 +358,14 @@ class LocalAudioPlaybackService {
       return;
     }
     this.playlist.loop = repeatModeToLoopMode(mode);
+  }
+
+  setPlaybackRate(rate: number): void {
+    const clamped = Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 1;
+    this.currentPlaybackRate = clamped;
+    if (this.playlist) {
+      this.playlist.playbackRate = clamped;
+    }
   }
 
   updateLockScreenMetadata(item: PlaybackTrackMetadata): void {

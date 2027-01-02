@@ -1,6 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
-import { Linking, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
@@ -12,8 +21,9 @@ import { SortOrderBar } from '@/components/SortOrderBar';
 import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
-import { sortTracks } from '@/database/trackRepository';
+import { findDuplicateTrackGroups, sortTracks } from '@/database/trackRepository';
 import { isAppOwnedLocalFileUri } from '@/services/documentImportService';
+import { formatTotalDuration } from '@/services/metadataParser';
 import {
   type LibraryFilter,
   type LibrarySourceFilter,
@@ -71,6 +81,7 @@ interface GroupTrackListProps {
   readonly missingTrackIdSet: ReadonlySet<string>;
   readonly onBack: () => void;
   readonly onSelectTrack: (track: Track, queue: readonly Track[]) => void;
+  readonly onShuffleGroup: (tracks: readonly Track[]) => void;
   readonly onToggleFavorite: (track: Track) => void;
   readonly onAddToPlaylist: (track: Track) => void;
   readonly onAddToQueue: (track: Track) => void;
@@ -87,11 +98,18 @@ function GroupTrackList({
   missingTrackIdSet,
   onBack,
   onSelectTrack,
+  onShuffleGroup,
   onToggleFavorite,
   onAddToPlaylist,
   onAddToQueue,
   onManageTrack,
 }: GroupTrackListProps) {
+  const totalDurationMs = tracks.reduce((sum, item) => sum + (item.durationMs ?? 0), 0);
+  const metaSummary =
+    totalDurationMs > 0
+      ? STRINGS.playlists.playlistDurationLabel(tracks.length, formatTotalDuration(totalDurationMs))
+      : STRINGS.common.trackCount(tracks.length);
+
   return (
     <View>
       <View style={styles.groupHeaderCard}>
@@ -111,6 +129,33 @@ function GroupTrackList({
           <Text style={styles.groupHeaderSubtitle} numberOfLines={1}>
             {subtitle}
           </Text>
+        ) : null}
+        <Text style={styles.groupHeaderSubtitle}>{metaSummary}</Text>
+        {tracks.length > 0 ? (
+          <View style={styles.groupActionRow}>
+            <View style={styles.actionCell}>
+              <ActionButton
+                label={STRINGS.library.groupPlayAllButton}
+                icon="play"
+                onPress={() => {
+                  const first = tracks[0];
+                  if (first) {
+                    onSelectTrack(first, tracks);
+                  }
+                }}
+                accessibilityLabel={STRINGS.accessibility.playGroupAllButton}
+              />
+            </View>
+            <View style={styles.actionCell}>
+              <ActionButton
+                label={STRINGS.library.groupShuffleButton}
+                icon="shuffle"
+                variant="secondary"
+                onPress={() => onShuffleGroup(tracks)}
+                accessibilityLabel={STRINGS.accessibility.shuffleGroupButton}
+              />
+            </View>
+          </View>
         ) : null}
       </View>
 
@@ -147,6 +192,8 @@ export function LibraryScreen() {
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
   const [showBatchDeleteModal, setShowBatchDeleteModal] = useState(false);
   const [deleteBatchAppFiles, setDeleteBatchAppFiles] = useState(true);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
   const [playlistModalTracks, setPlaylistModalTracks] = useState<readonly Track[]>([]);
   const [managedTrack, setManagedTrack] = useState<Track | null>(null);
 
@@ -186,11 +233,20 @@ export function LibraryScreen() {
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const playTrack = usePlaybackStore((state) => state.playTrack);
+  const playShuffled = usePlaybackStore((state) => state.playShuffled);
   const addToQueue = usePlaybackStore((state) => state.addToQueue);
 
   const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
   const missingTrackIdSet = useMemo(() => new Set(missingTrackIds), [missingTrackIds]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const duplicateGroups = useMemo(
+    () => findDuplicateTrackGroups(tracks, favoriteTrackIds),
+    [favoriteTrackIds, tracks],
+  );
+  const allExtraDuplicateIds = useMemo(
+    () => duplicateGroups.flatMap((group) => group.tracks.slice(1).map((item) => item.id)),
+    [duplicateGroups],
+  );
   const normalizedQuery = libraryQuery.trim().toLocaleLowerCase('tr');
 
   const sourceFilterOptions = useMemo(() => {
@@ -358,6 +414,38 @@ export function LibraryScreen() {
     setSelectedIds([]);
   };
 
+  const handleBatchPlaySelected = async () => {
+    const first = selectedTracks[0];
+    if (!first) {
+      return;
+    }
+    setSelectionMode(false);
+    setSelectedIds([]);
+    await playTrack(first, selectedTracks);
+  };
+
+  const handleOpenDuplicatesCheck = () => {
+    if (duplicateGroups.length === 0) {
+      setDuplicateNotice(STRINGS.library.duplicatesNoneFoundMessage);
+      return;
+    }
+    setDuplicateNotice(null);
+    setShowDuplicatesModal(true);
+  };
+
+  const handleCleanDuplicateIds = async (ids: readonly string[]) => {
+    if (ids.length === 0) {
+      return;
+    }
+    const removed = await deleteTracks(ids, { deleteAppFiles: false });
+    if (removed > 0) {
+      setDuplicateNotice(STRINGS.library.duplicatesCleanedMessage(removed));
+    }
+    if (duplicateGroups.length <= 1) {
+      setShowDuplicatesModal(false);
+    }
+  };
+
   const handleConfirmBatchDelete = async () => {
     const ids = [...selectedIds];
     setShowBatchDeleteModal(false);
@@ -433,6 +521,14 @@ export function LibraryScreen() {
 
       {statusMessage ? (
         <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
+
+      {duplicateNotice ? (
+        <FeedbackBanner
+          tone="info"
+          message={duplicateNotice}
+          onDismiss={() => setDuplicateNotice(null)}
+        />
       ) : null}
 
       {permissionState !== 'granted' ? (
@@ -541,6 +637,16 @@ export function LibraryScreen() {
                 <Ionicons name="checkmark-done-outline" size={14} color={COLORS.textSecondary} />
                 <Text style={styles.verifyChipText}>{STRINGS.library.verifyFilesButton}</Text>
               </Pressable>
+
+              <Pressable
+                onPress={handleOpenDuplicatesCheck}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.findDuplicatesButton}
+                style={styles.verifyChip}
+              >
+                <Ionicons name="copy-outline" size={14} color={COLORS.textSecondary} />
+                <Text style={styles.verifyChipText}>{STRINGS.library.findDuplicatesButton}</Text>
+              </Pressable>
             </View>
           ) : null}
 
@@ -572,6 +678,16 @@ export function LibraryScreen() {
           {selectedIds.length > 0 ? (
             <View style={styles.batchActionsRow}>
               <Pressable
+                onPress={() => void handleBatchPlaySelected()}
+                accessibilityRole="button"
+                style={styles.batchActionChip}
+              >
+                <Ionicons name="play-outline" size={16} color={COLORS.accent} />
+                <Text style={styles.batchActionText}>
+                  {STRINGS.library.batchPlaySelectedButton}
+                </Text>
+              </Pressable>
+              <Pressable
                 onPress={() => void handleBatchQueue()}
                 accessibilityRole="button"
                 style={styles.batchActionChip}
@@ -595,6 +711,18 @@ export function LibraryScreen() {
                 <Ionicons name="heart-outline" size={16} color={COLORS.accent} />
                 <Text style={styles.batchActionText}>{STRINGS.library.batchFavoriteButton}</Text>
               </Pressable>
+              {selectedTracks.some((item) => favoriteSet.has(item.id)) ? (
+                <Pressable
+                  onPress={() => void setFavoritesBatch(selectedIds, false)}
+                  accessibilityRole="button"
+                  style={styles.batchActionChip}
+                >
+                  <Ionicons name="heart-dislike-outline" size={16} color={COLORS.textSecondary} />
+                  <Text style={styles.batchActionText}>
+                    {STRINGS.library.batchUnfavoriteButton}
+                  </Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={() => setShowBatchDeleteModal(true)}
                 accessibilityRole="button"
@@ -697,6 +825,7 @@ export function LibraryScreen() {
             missingTrackIdSet={missingTrackIdSet}
             onBack={() => setSelectedArtist(null)}
             onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+            onShuffleGroup={(groupTracks) => void playShuffled(groupTracks)}
             onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
             onAddToPlaylist={(selected) => setPlaylistModalTracks([selected])}
             onAddToQueue={(selected) => void addToQueue(selected)}
@@ -726,6 +855,7 @@ export function LibraryScreen() {
           missingTrackIdSet={missingTrackIdSet}
           onBack={() => setSelectedAlbum(null)}
           onSelectTrack={(selected, queue) => void playTrack(selected, queue)}
+          onShuffleGroup={(groupTracks) => void playShuffled(groupTracks)}
           onToggleFavorite={(selected) => void toggleFavorite(selected.id)}
           onAddToPlaylist={(selected) => setPlaylistModalTracks([selected])}
           onAddToQueue={(selected) => void addToQueue(selected)}
@@ -812,6 +942,68 @@ export function LibraryScreen() {
                 />
               </View>
             </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={showDuplicatesModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowDuplicatesModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowDuplicatesModal(false)}>
+          <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
+            <Text style={styles.modalTitle}>{STRINGS.library.duplicatesModalTitle}</Text>
+            <Text style={styles.modalBody}>{STRINGS.library.duplicatesModalDescription}</Text>
+
+            <ScrollView
+              style={styles.duplicatesList}
+              contentContainerStyle={styles.duplicatesContent}
+            >
+              {duplicateGroups.map((group) => {
+                const primary = group.tracks[0];
+                const extras = group.tracks.slice(1);
+                return (
+                  <View key={group.key} style={styles.duplicateGroupCard}>
+                    <Text style={styles.duplicateGroupTitle} numberOfLines={1}>
+                      {`${group.title} (${group.tracks.length})`}
+                    </Text>
+                    <Text style={styles.duplicateGroupArtist} numberOfLines={1}>
+                      {group.artist ?? STRINGS.common.unknownArtist}
+                    </Text>
+                    {primary ? (
+                      <Text style={styles.duplicateKeepLabel} numberOfLines={1}>
+                        {STRINGS.library.duplicatesKeepFirstLabel(primary.title)}
+                      </Text>
+                    ) : null}
+                    <ActionButton
+                      label={STRINGS.library.duplicatesCleanGroupButton}
+                      icon="trash-outline"
+                      variant="secondary"
+                      onPress={() => void handleCleanDuplicateIds(extras.map((item) => item.id))}
+                    />
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            {allExtraDuplicateIds.length > 0 ? (
+              <ActionButton
+                label={STRINGS.library.duplicatesCleanAllButton(allExtraDuplicateIds.length)}
+                icon="trash-outline"
+                onPress={() => {
+                  setShowDuplicatesModal(false);
+                  void handleCleanDuplicateIds(allExtraDuplicateIds);
+                }}
+              />
+            ) : null}
+
+            <ActionButton
+              label={STRINGS.playlists.closeButton}
+              variant="secondary"
+              onPress={() => setShowDuplicatesModal(false)}
+            />
           </Pressable>
         </Pressable>
       </Modal>
@@ -1050,6 +1242,39 @@ const styles = StyleSheet.create({
   groupHeaderSubtitle: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
+  },
+  groupActionRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    marginTop: SPACING.xs,
+  },
+  duplicatesList: {
+    maxHeight: 280,
+  },
+  duplicatesContent: {
+    gap: SPACING.sm,
+  },
+  duplicateGroupCard: {
+    backgroundColor: COLORS.surfaceElevated,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    padding: SPACING.sm + 4,
+  },
+  duplicateGroupTitle: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    fontWeight: '700',
+  },
+  duplicateGroupArtist: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  duplicateKeepLabel: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.success,
+    marginBottom: SPACING.xs,
   },
   modalBackdrop: {
     alignItems: 'center',

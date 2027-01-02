@@ -52,6 +52,7 @@ jest.mock('@/services/playbackService', () => ({
     insertInQueue: jest.fn(),
     removeFromQueue: jest.fn(),
     setRepeatMode: jest.fn(),
+    setPlaybackRate: jest.fn(),
     updateLockScreenMetadata: jest.fn(),
     play: jest.fn(),
     pause: jest.fn(),
@@ -292,6 +293,13 @@ describe('TrackManagement, redesigned Library/Home/Player, and SeekBar', () => {
     expect(mockDeleteTracks).toHaveBeenCalledWith([TRACK_IMPORTED.id], {
       deleteAppFiles: true,
     });
+
+    // Navigate directly to Artist / Album from TrackManagementModal
+    await fireEvent.press(screen.getByText(STRINGS.trackManagement.cancelEditButton));
+    await fireEvent.press(screen.getByLabelText(STRINGS.trackManagement.goToArtistAction));
+    expect(useAppShellStore.getState().libraryFilter).toBe('artists');
+    expect(useAppShellStore.getState().selectedArtist).toBe('Ayşe');
+    expect(mockNavigate).toHaveBeenCalledWith('MainTabs', { screen: 'Library' });
   });
 
   it('supports in-library search, source filtering, missing file cleanup, and batch operations', async () => {
@@ -371,5 +379,52 @@ describe('TrackManagement, redesigned Library/Home/Player, and SeekBar', () => {
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.clearQueueButton));
 
     expect(mockClearQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports artist/album play & shuffle, batch play & unfavorite, duplicate cleanup, and artist navigation', async () => {
+    const duplicateTrack: Track = {
+      ...TRACK_DEVICE,
+      id: 'trk_dup_4',
+      title: 'Yıldızların Altında!',
+      localUri: 'file:///storage/emulated/0/Music/yildiz_copy.mp3',
+    };
+    const mockPlayShuffled = jest.fn(async () => {});
+    useLibraryStore.setState({
+      tracks: [TRACK_DEVICE, duplicateTrack, TRACK_IMPORTED, TRACK_REMOTE],
+      favoriteTrackIds: [TRACK_DEVICE.id],
+    });
+    usePlaybackStore.setState({
+      playShuffled: mockPlayShuffled,
+    });
+
+    await render(<LibraryScreen />);
+
+    // Open Duplicate Finder modal and clean extra duplicate copy
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.findDuplicatesButton));
+    expect(await screen.findByText(STRINGS.library.duplicatesModalTitle)).toBeTruthy();
+    await fireEvent.press(screen.getByText(STRINGS.library.duplicatesCleanAllButton(1)));
+    expect(mockDeleteTracks).toHaveBeenCalledWith(['trk_dup_4'], { deleteAppFiles: false });
+
+    // Batch selection -> Play Selected & Unfavorite
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.toggleBatchSelectButton));
+    await fireEvent.press(
+      screen.getByLabelText(STRINGS.accessibility.selectTrackButton(TRACK_DEVICE.title)),
+    );
+    await fireEvent.press(screen.getByText(STRINGS.library.batchUnfavoriteButton));
+    expect(mockSetFavoritesBatch).toHaveBeenCalledWith([TRACK_DEVICE.id], false);
+    await fireEvent.press(screen.getByText(STRINGS.library.batchPlaySelectedButton));
+    expect(mockPlayTrack).toHaveBeenCalledWith(TRACK_DEVICE, [TRACK_DEVICE]);
+
+    // Artist drill-down -> Play All & Shuffle Group
+    await fireEvent.press(
+      screen.getByLabelText(
+        STRINGS.accessibility.libraryFilterTab(STRINGS.library.filters.artists),
+      ),
+    );
+    await fireEvent.press(screen.getByText('Deniz'));
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playGroupAllButton));
+    expect(mockPlayTrack).toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.shuffleGroupButton));
+    expect(mockPlayShuffled).toHaveBeenCalled();
   });
 });

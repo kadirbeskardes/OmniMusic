@@ -1,11 +1,13 @@
 import * as DocumentPicker from 'expo-document-picker';
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 
-import { readAudioMetadataFromFile } from '@/services/metadataParser';
+import { extractId3ArtworkFromBytes, readAudioMetadataFromFile } from '@/services/metadataParser';
 import type { Track, UpsertTrackInput } from '@/types/music';
 
 const IMPORTED_AUDIO_DIR_NAME = 'imported-audio';
 const CONVERTED_AUDIO_DIR_NAME = 'converted-audio';
+const ARTWORK_CACHE_DIR_NAME = 'artwork-cache';
+const MAX_ARTWORK_HEADER_READ_BYTES = 524_288;
 
 const SUPPORTED_AUDIO_EXTENSIONS = new Set([
   '.mp3',
@@ -57,6 +59,37 @@ function ensureImportedAudioDirectory(): Directory {
   return directory;
 }
 
+function extractAndCacheArtworkSync(sourceUri: string, storedName: string): string | null {
+  try {
+    const file = new File(sourceUri);
+    const handle = file.open(FileMode.ReadOnly);
+    let headerBytes: Uint8Array;
+    try {
+      headerBytes = handle.readBytesSync(MAX_ARTWORK_HEADER_READ_BYTES);
+    } finally {
+      handle.close();
+    }
+    const artwork = extractId3ArtworkFromBytes(headerBytes);
+    if (!artwork) {
+      return null;
+    }
+
+    const artworkDir = new Directory(Paths.document, ARTWORK_CACHE_DIR_NAME);
+    if (!artworkDir.exists) {
+      artworkDir.create({ intermediates: true, idempotent: true });
+    }
+    const safeKey = storedName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const artworkFile = new File(artworkDir, `${safeKey}.${artwork.extension}`);
+    if (typeof artworkFile.writeSync === 'function') {
+      artworkFile.writeSync(artwork.data);
+      return artworkFile.uri;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Opens the system document picker, copies selected audio into private app storage,
  * and returns normalized track inputs ready for SQLite persistence.
@@ -95,6 +128,7 @@ export async function pickAndStageLocalAudioFiles(): Promise<PickedAudioFilesOut
         await sourceFile.copy(targetFile, { overwrite: true });
       }
       const metadata = await readAudioMetadataFromFile(targetFile.uri, asset.name);
+      const artworkUri = extractAndCacheArtworkSync(targetFile.uri, storedName);
       stagedTracks.push({
         providerId: 'local_file',
         providerContentId: storedName,
@@ -102,7 +136,7 @@ export async function pickAndStageLocalAudioFiles(): Promise<PickedAudioFilesOut
         artist: metadata.artist,
         album: metadata.album,
         durationMs: null,
-        artworkUri: null,
+        artworkUri,
         localUri: targetFile.uri,
         playbackMode: 'local_file',
       });

@@ -220,3 +220,61 @@ export async function moveTrackInPlaylist(
     await db.runAsync('UPDATE playlists SET updated_at = ? WHERE id = ?', [nowIso, playlistId]);
   });
 }
+
+export async function duplicatePlaylist(
+  db: SqlExecutor,
+  sourcePlaylistId: string,
+  newName: string,
+  nowIso: string = new Date().toISOString(),
+): Promise<PlaylistSummary | null> {
+  const trimmedName = newName.trim();
+  if (!trimmedName) {
+    throw new Error('Playlist name cannot be empty.');
+  }
+
+  const source = await db.getFirstAsync<{ readonly description: string | null }>(
+    'SELECT description FROM playlists WHERE id = ? LIMIT 1',
+    [sourcePlaylistId],
+  );
+  if (!source) {
+    return null;
+  }
+
+  const trackRows = await db.getAllAsync<PlaylistTrackIdRow>(
+    'SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC',
+    [sourcePlaylistId],
+  );
+
+  const randomSuffix = Math.floor(Math.random() * 1_000_000)
+    .toString(36)
+    .padStart(4, '0');
+  const newId = createStableId('pl', `${trimmedName}:${nowIso}:${randomSuffix}`);
+
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO playlists (id, name, description, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [newId, trimmedName, source.description, nowIso, nowIso],
+    );
+
+    for (let i = 0; i < trackRows.length; i += 1) {
+      const row = trackRows[i];
+      if (row) {
+        await db.runAsync(
+          `INSERT INTO playlist_tracks (playlist_id, track_id, position)
+           VALUES (?, ?, ?)`,
+          [newId, row.track_id, i],
+        );
+      }
+    }
+  });
+
+  return {
+    id: newId,
+    name: trimmedName,
+    description: source.description,
+    trackCount: trackRows.length,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}

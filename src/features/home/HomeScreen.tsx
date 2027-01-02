@@ -13,6 +13,7 @@ import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { TrackRow } from '@/components/TrackRow';
 import { STRINGS } from '@/constants/strings';
 import type { MainTabParamList } from '@/navigation/types';
+import { formatDurationMs, formatTotalDuration } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
@@ -31,6 +32,8 @@ export function HomeScreen() {
   const playlists = useLibraryStore((state) => state.playlists);
   const recentTracks = useLibraryStore((state) => state.recentTracks);
   const playHistory = useLibraryStore((state) => state.playHistory);
+  const mostPlayedTracks = useLibraryStore((state) => state.mostPlayedTracks);
+  const listeningStats = useLibraryStore((state) => state.listeningStats);
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
   const favoriteTracks = useLibraryStore((state) => state.favoriteTracks);
   const missingTrackIds = useLibraryStore((state) => state.missingTrackIds);
@@ -45,8 +48,12 @@ export function HomeScreen() {
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
+  const savedSession = usePlaybackStore((state) => state.savedSession);
   const playTrack = usePlaybackStore((state) => state.playTrack);
+  const playShuffled = usePlaybackStore((state) => state.playShuffled);
   const addToQueue = usePlaybackStore((state) => state.addToQueue);
+  const restoreSavedSession = usePlaybackStore((state) => state.restoreSavedSession);
+  const dismissSavedSession = usePlaybackStore((state) => state.dismissSavedSession);
 
   const favoriteSet = useMemo(() => new Set(favoriteTrackIds), [favoriteTrackIds]);
   const missingTrackIdSet = useMemo(() => new Set(missingTrackIds), [missingTrackIds]);
@@ -56,6 +63,21 @@ export function HomeScreen() {
     [tracks],
   );
   const remoteTrackCount = tracks.length - localTrackCount;
+  const totalLibraryDurationMs = useMemo(
+    () => tracks.reduce((sum, item) => sum + (item.durationMs ?? 0), 0),
+    [tracks],
+  );
+  const resumeTrack = useMemo(() => {
+    if (currentTrackId !== null || !savedSession) {
+      return null;
+    }
+    return tracks.find((item) => item.id === savedSession.trackId) ?? null;
+  }, [currentTrackId, savedSession, tracks]);
+  const safeMostPlayed = useMemo(
+    () => (mostPlayedTracks ?? []).slice(0, HOME_PREVIEW_LIMIT),
+    [mostPlayedTracks],
+  );
+  const safeListeningStats = listeningStats ?? { totalPlays: 0, uniqueTracksPlayed: 0 };
 
   const historyTracks = useMemo(() => {
     const sourceTracks =
@@ -96,6 +118,14 @@ export function HomeScreen() {
         <Text style={styles.offlineStats}>
           {STRINGS.home.offlineReadySummary(localTrackCount, remoteTrackCount)}
         </Text>
+        {tracks.length > 0 ? (
+          <Text style={styles.listeningStatsText}>
+            {STRINGS.home.listeningStatsSummary(
+              safeListeningStats.totalPlays,
+              formatTotalDuration(totalLibraryDurationMs),
+            )}
+          </Text>
+        ) : null}
 
         <View style={styles.statGrid}>
           <View style={styles.statBox}>
@@ -131,7 +161,52 @@ export function HomeScreen() {
             />
           </View>
         </View>
+
+        {tracks.length > 0 ? (
+          <ActionButton
+            label={STRINGS.home.shuffleAllButton}
+            icon="shuffle"
+            variant="secondary"
+            onPress={() => void playShuffled(tracks)}
+            accessibilityLabel={STRINGS.accessibility.shuffleAllLibraryButton}
+          />
+        ) : null}
       </View>
+
+      {resumeTrack && savedSession ? (
+        <View style={styles.resumeCard}>
+          <View style={styles.resumeHeaderRow}>
+            <View style={styles.resumeTitleRow}>
+              <Ionicons name="play-circle-outline" size={18} color={COLORS.accent} />
+              <Text style={styles.resumeHeading}>{STRINGS.home.resumeTitle}</Text>
+            </View>
+            <Pressable
+              onPress={dismissSavedSession}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.dismissResumeButton}
+              style={styles.dismissResumeBtn}
+            >
+              <Ionicons name="close" size={18} color={COLORS.textSecondary} />
+            </Pressable>
+          </View>
+          <Text style={styles.resumeTrackTitle} numberOfLines={1}>
+            {resumeTrack.title}
+          </Text>
+          <Text style={styles.resumeTrackMeta} numberOfLines={1}>
+            {`${resumeTrack.artist ?? STRINGS.common.unknownArtist} · ${STRINGS.home.resumePositionLabel(
+              formatDurationMs(savedSession.positionMs),
+              formatDurationMs(resumeTrack.durationMs),
+            )}`}
+          </Text>
+          <ActionButton
+            label={STRINGS.home.resumeButton}
+            icon="play"
+            onPress={() => void restoreSavedSession(tracks, true)}
+            accessibilityLabel={STRINGS.accessibility.resumePlaybackButton(resumeTrack.title)}
+          />
+        </View>
+      ) : null}
 
       {playlists.length > 0 ? (
         <View style={styles.section}>
@@ -209,6 +284,72 @@ export function HomeScreen() {
           description={STRINGS.home.recentDescription}
         />
       )}
+
+      {safeMostPlayed.length > 0 ? (
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>{STRINGS.home.mostPlayedTitle}</Text>
+            <Pressable
+              onPress={() => {
+                const topQueue = safeMostPlayed.map((entry) => entry.track);
+                const first = topQueue[0];
+                if (first) {
+                  void playTrack(first, topQueue);
+                }
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.home.mostPlayedPlayAll}
+              style={({ pressed }) => [styles.inlineAction, pressed ? styles.pressed : null]}
+            >
+              <Text style={styles.inlineActionText}>{STRINGS.home.mostPlayedPlayAll}</Text>
+            </Pressable>
+          </View>
+
+          {safeMostPlayed.map((entry, idx) => {
+            const isActive = entry.track.id === currentTrackId;
+            return (
+              <Pressable
+                key={`top_${entry.track.id}`}
+                onPress={() =>
+                  void playTrack(
+                    entry.track,
+                    safeMostPlayed.map((item) => item.track),
+                  )
+                }
+                onLongPress={() => setManagedTrack(entry.track)}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.mostPlayedTrackRow(
+                  entry.track.title,
+                  entry.playCount,
+                )}
+                style={({ pressed }) => [
+                  styles.mostPlayedRow,
+                  isActive ? styles.mostPlayedRowActive : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <Text style={styles.mostPlayedRank}>{idx + 1}</Text>
+                <View style={styles.mostPlayedMeta}>
+                  <Text
+                    style={[styles.mostPlayedTitle, isActive ? styles.mostPlayedTitleActive : null]}
+                    numberOfLines={1}
+                  >
+                    {entry.track.title}
+                  </Text>
+                  <Text style={styles.mostPlayedSubtitle} numberOfLines={1}>
+                    {entry.track.artist ?? STRINGS.common.unknownArtist}
+                  </Text>
+                </View>
+                <View style={styles.playCountBadge}>
+                  <Text style={styles.playCountBadgeText}>
+                    {STRINGS.home.playCountBadge(entry.playCount)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
 
       {favoritePreviewTracks.length > 0 ? (
         <View style={styles.section}>
@@ -293,6 +434,100 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.caption,
     color: COLORS.accent,
     fontWeight: '600',
+  },
+  listeningStatsText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  resumeCard: {
+    backgroundColor: COLORS.surfaceElevated,
+    borderColor: COLORS.accent,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    gap: SPACING.xs,
+    marginBottom: SPACING.md,
+    padding: SPACING.md,
+  },
+  resumeHeaderRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  resumeTitleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: SPACING.xs,
+  },
+  resumeHeading: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.accent,
+    fontWeight: '700',
+  },
+  dismissResumeBtn: {
+    alignItems: 'center',
+    height: 32,
+    justifyContent: 'center',
+    width: 32,
+  },
+  resumeTrackTitle: {
+    ...TYPOGRAPHY.sectionTitle,
+    color: COLORS.textPrimary,
+  },
+  resumeTrackMeta: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginBottom: SPACING.xs,
+  },
+  mostPlayedRow: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    marginBottom: SPACING.xs,
+    minHeight: LAYOUT.minTouchTarget + 4,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+  },
+  mostPlayedRowActive: {
+    backgroundColor: COLORS.surfaceElevated,
+    borderColor: COLORS.accent,
+  },
+  mostPlayedRank: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.accent,
+    fontWeight: '700',
+    textAlign: 'center',
+    width: 20,
+  },
+  mostPlayedMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  mostPlayedTitle: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    fontWeight: '600',
+  },
+  mostPlayedTitleActive: {
+    color: COLORS.accent,
+  },
+  mostPlayedSubtitle: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  playCountBadge: {
+    backgroundColor: COLORS.accentMuted,
+    borderRadius: RADII.pill,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 2,
+  },
+  playCountBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.accent,
   },
   statGrid: {
     flexDirection: 'row',

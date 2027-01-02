@@ -54,11 +54,15 @@ export function SearchAddScreen() {
   const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
   const [catalogHasSearched, setCatalogHasSearched] = useState(false);
   const [catalogResults, setCatalogResults] = useState<readonly ProviderResult[]>([]);
+  const [queueFeedback, setQueueFeedback] = useState<string | null>(null);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
   const [managedTrack, setManagedTrack] = useState<Track | null>(null);
 
   const librarySortOrder = useAppShellStore((state) => state.librarySortOrder);
   const setLibrarySortOrder = useAppShellStore((state) => state.setLibrarySortOrder);
+  const recentCatalogSearches = useAppShellStore((state) => state.recentCatalogSearches);
+  const addRecentCatalogSearch = useAppShellStore((state) => state.addRecentCatalogSearch);
+  const removeRecentCatalogSearch = useAppShellStore((state) => state.removeRecentCatalogSearch);
 
   const tracks = useLibraryStore((state) => state.tracks);
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
@@ -118,14 +122,19 @@ export function SearchAddScreen() {
     }
   };
 
-  const handleSearchOpenCatalogs = async () => {
-    if (isSearchingCatalog || !catalogQuery.trim()) {
+  const handleSearchOpenCatalogs = async (overrideQuery?: string) => {
+    const targetQuery = (overrideQuery ?? catalogQuery).trim();
+    if (isSearchingCatalog || !targetQuery) {
       return;
     }
+    if (overrideQuery !== undefined) {
+      setCatalogQuery(overrideQuery);
+    }
+    addRecentCatalogSearch(targetQuery);
     setIsSearchingCatalog(true);
     setStreamActionError(null);
     try {
-      const response = await searchOpenMusicCatalogs(catalogQuery, catalogSource);
+      const response = await searchOpenMusicCatalogs(targetQuery, catalogSource);
       setCatalogResults(response.items);
       setCatalogHasSearched(true);
       if (response.items.length === 0 && response.errors.length > 0) {
@@ -137,6 +146,17 @@ export function SearchAddScreen() {
     } finally {
       setIsSearchingCatalog(false);
     }
+  };
+
+  const handleQueueProviderResult = async (result: ProviderResult) => {
+    setStreamActionError(null);
+    const streamTrack = providerResultToPlayableTrack(result);
+    if (!streamTrack) {
+      setStreamActionError(STRINGS.searchAdd.streamPlayFailed);
+      return;
+    }
+    await addToQueue(streamTrack);
+    setQueueFeedback(STRINGS.searchAdd.addedToQueueStatus(streamTrack.title));
   };
 
   const handlePlayInAppStream = async (
@@ -201,6 +221,13 @@ export function SearchAddScreen() {
       ) : null}
       {statusMessage ? (
         <FeedbackBanner tone="info" message={statusMessage} onDismiss={clearMessages} />
+      ) : null}
+      {queueFeedback ? (
+        <FeedbackBanner
+          tone="info"
+          message={queueFeedback}
+          onDismiss={() => setQueueFeedback(null)}
+        />
       ) : null}
 
       {normalizedQuery ? (
@@ -341,12 +368,52 @@ export function SearchAddScreen() {
           accessibilityLabel={STRINGS.accessibility.openCatalogSearchButton}
         />
 
+        {recentCatalogSearches.length > 0 ? (
+          <View style={styles.recentSearchesBlock}>
+            <Text style={styles.supportedLabel}>{STRINGS.searchAdd.recentSearchesLabel}</Text>
+            <View style={styles.sourceFilterRow}>
+              {recentCatalogSearches.map((recentQuery) => (
+                <View key={recentQuery} style={styles.recentChip}>
+                  <Pressable
+                    onPress={() => void handleSearchOpenCatalogs(recentQuery)}
+                    accessibilityRole="button"
+                    accessibilityLabel={STRINGS.accessibility.recentCatalogSearchChip(recentQuery)}
+                    style={styles.recentChipMain}
+                  >
+                    <Ionicons name="time-outline" size={13} color={COLORS.textSecondary} />
+                    <Text style={styles.recentChipText}>{recentQuery}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => removeRecentCatalogSearch(recentQuery)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={STRINGS.accessibility.clearSearchButton}
+                  >
+                    <Ionicons name="close" size={13} color={COLORS.textMuted} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
         {catalogHasSearched && catalogResults.length === 0 ? (
           <Text style={styles.policyNote}>{STRINGS.searchAdd.openCatalogEmpty}</Text>
         ) : null}
 
         {catalogResults.length > 0 ? (
           <View style={styles.catalogList}>
+            <ActionButton
+              label={STRINGS.searchAdd.playAllResultsButton}
+              icon="play"
+              onPress={() => {
+                const first = catalogResults[0];
+                if (first) {
+                  void handlePlayInAppStream(first, catalogResults);
+                }
+              }}
+              accessibilityLabel={STRINGS.accessibility.playAllCatalogResultsButton}
+            />
             {catalogResults.map((item, idx) => {
               const isAlreadySaved =
                 item.providerContentId !== null &&
@@ -380,6 +447,19 @@ export function SearchAddScreen() {
                       ]}
                     >
                       <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleQueueProviderResult(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={STRINGS.accessibility.addToQueueButton(
+                        item.title ?? item.providerName,
+                      )}
+                      style={({ pressed }) => [
+                        styles.iconActionButton,
+                        pressed ? styles.pressed : null,
+                      ]}
+                    >
+                      <Ionicons name="add-circle-outline" size={21} color={COLORS.textPrimary} />
                     </Pressable>
                     <Pressable
                       onPress={() => void saveCatalogTracks([item])}
@@ -541,13 +621,30 @@ export function SearchAddScreen() {
                 <Text style={styles.supportedLabel}>
                   {STRINGS.searchAdd.feedEpisodesTitle(resolvedSubItems.length)}
                 </Text>
-                <ActionButton
-                  label={STRINGS.searchAdd.saveAllToLibraryButton(resolvedSubItems.length)}
-                  icon="bookmark-outline"
-                  variant="secondary"
-                  onPress={() => void saveCatalogTracks(resolvedSubItems)}
-                  accessibilityLabel={STRINGS.accessibility.saveAllCatalogTracksButton}
-                />
+                <View style={styles.actionsRow}>
+                  <View style={styles.actionCell}>
+                    <ActionButton
+                      label={STRINGS.searchAdd.playAllResultsButton}
+                      icon="play"
+                      onPress={() => {
+                        const first = resolvedSubItems[0];
+                        if (first) {
+                          void handlePlayInAppStream(first, resolvedSubItems);
+                        }
+                      }}
+                      accessibilityLabel={STRINGS.accessibility.playAllCatalogResultsButton}
+                    />
+                  </View>
+                  <View style={styles.actionCell}>
+                    <ActionButton
+                      label={STRINGS.searchAdd.saveAllToLibraryButton(resolvedSubItems.length)}
+                      icon="bookmark-outline"
+                      variant="secondary"
+                      onPress={() => void saveCatalogTracks(resolvedSubItems)}
+                      accessibilityLabel={STRINGS.accessibility.saveAllCatalogTracksButton}
+                    />
+                  </View>
+                </View>
                 {resolvedSubItems.slice(0, 10).map((subItem, idx) => (
                   <View
                     key={`${subItem.providerId}-${subItem.providerContentId ?? idx}`}
@@ -574,6 +671,19 @@ export function SearchAddScreen() {
                         <Ionicons name="play-circle-outline" size={24} color={COLORS.accent} />
                       </Pressable>
                       <Pressable
+                        onPress={() => void handleQueueProviderResult(subItem)}
+                        accessibilityRole="button"
+                        accessibilityLabel={STRINGS.accessibility.addToQueueButton(
+                          subItem.title ?? subItem.providerName,
+                        )}
+                        style={({ pressed }) => [
+                          styles.iconActionButton,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Ionicons name="add-circle-outline" size={21} color={COLORS.textPrimary} />
+                      </Pressable>
+                      <Pressable
                         onPress={() => void saveCatalogTracks([subItem])}
                         accessibilityRole="button"
                         accessibilityLabel={STRINGS.accessibility.saveCatalogTrackButton}
@@ -591,12 +701,27 @@ export function SearchAddScreen() {
             ) : null}
 
             {canPlaySingleResolved ? (
-              <ActionButton
-                label={STRINGS.searchAdd.playStreamButton}
-                icon="play-outline"
-                onPress={() => void handlePlayInAppStream(resolvedSource)}
-                accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
-              />
+              <View style={styles.actionsRow}>
+                <View style={styles.actionCell}>
+                  <ActionButton
+                    label={STRINGS.searchAdd.playStreamButton}
+                    icon="play-outline"
+                    onPress={() => void handlePlayInAppStream(resolvedSource)}
+                    accessibilityLabel={STRINGS.accessibility.playAuthorizedStreamButton}
+                  />
+                </View>
+                <View style={styles.actionCell}>
+                  <ActionButton
+                    label={STRINGS.trackManagement.addToQueueAction}
+                    icon="add-circle-outline"
+                    variant="secondary"
+                    onPress={() => void handleQueueProviderResult(resolvedSource)}
+                    accessibilityLabel={STRINGS.accessibility.addToQueueButton(
+                      resolvedSource.title ?? resolvedSource.providerName,
+                    )}
+                  />
+                </View>
+              </View>
             ) : null}
 
             {canSaveSingleResolved ? (
@@ -735,6 +860,30 @@ const styles = StyleSheet.create({
   },
   sourceChipTextSelected: {
     color: COLORS.accent,
+  },
+  recentSearchesBlock: {
+    gap: SPACING.xs,
+    marginTop: SPACING.xs,
+  },
+  recentChip: {
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 5,
+  },
+  recentChipMain: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 4,
+  },
+  recentChipText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
   },
   catalogList: {
     gap: SPACING.xs,
