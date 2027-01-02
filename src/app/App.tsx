@@ -28,6 +28,8 @@ export function App() {
       if (nextState === 'active') {
         void useLibraryStore.getState().refreshPermissionState();
         useUpdaterStore.getState().refreshInstallPermission();
+      } else if (nextState === 'background' || nextState === 'inactive') {
+        void usePlaybackStore.getState().saveCurrentSession();
       }
     });
 

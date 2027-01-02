@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,16 +14,20 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ActionButton } from '@/components/ActionButton';
 import { EmptyStateCard } from '@/components/EmptyStateCard';
 import { FeedbackBanner } from '@/components/FeedbackBanner';
 import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { SeekBar } from '@/components/SeekBar';
+import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { STRINGS } from '@/constants/strings';
 import { formatDurationMs } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
-import type { RepeatMode } from '@/types/music';
+import { PLAYBACK_RATES, type RepeatMode, type Track } from '@/types/music';
+
+const SLEEP_TIMER_PRESETS = [15, 30, 45, 60] as const;
 
 function getRepeatLabel(mode: RepeatMode): string {
   switch (mode) {
@@ -38,10 +44,15 @@ export function PlayerScreen() {
   const navigation = useNavigation();
   const { height: windowHeight } = useWindowDimensions();
   const [showQueue, setShowQueue] = useState(false);
-  const [showPlaylistModal, setShowPlaylistModal] = useState(false);
+  const [playlistModalTracks, setPlaylistModalTracks] = useState<readonly Track[]>([]);
+  const [showSpeedModal, setShowSpeedModal] = useState(false);
+  const [showSleepModal, setShowSleepModal] = useState(false);
+  const [showTrackManagement, setShowTrackManagement] = useState(false);
+  const [queueSaveWarning, setQueueSaveWarning] = useState<string | null>(null);
   const artworkMaxWidth = windowHeight < 700 ? 210 : 280;
 
   const favoriteTrackIds = useLibraryStore((state) => state.favoriteTrackIds);
+  const missingTrackIds = useLibraryStore((state) => state.missingTrackIds);
   const libraryStatusMessage = useLibraryStore((state) => state.statusMessage);
   const libraryErrorMessage = useLibraryStore((state) => state.errorMessage);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
@@ -57,23 +68,46 @@ export function PlayerScreen() {
   const durationMs = usePlaybackStore((state) => state.durationMs);
   const isShuffleEnabled = usePlaybackStore((state) => state.isShuffleEnabled);
   const repeatMode = usePlaybackStore((state) => state.repeatMode);
+  const playbackRate = usePlaybackStore((state) => state.playbackRate);
+  const sleepTimerMode = usePlaybackStore((state) => state.sleepTimerMode);
+  const sleepTimerRemainingMs = usePlaybackStore((state) => state.sleepTimerRemainingMs);
+  const infoMessage = usePlaybackStore((state) => state.infoMessage);
   const errorMessage = usePlaybackStore((state) => state.errorMessage);
   const togglePlayPause = usePlaybackStore((state) => state.togglePlayPause);
   const playNext = usePlaybackStore((state) => state.playNext);
   const playPrevious = usePlaybackStore((state) => state.playPrevious);
   const seekToMs = usePlaybackStore((state) => state.seekToMs);
+  const seekByMs = usePlaybackStore((state) => state.seekByMs);
   const toggleShuffle = usePlaybackStore((state) => state.toggleShuffle);
   const cycleRepeatMode = usePlaybackStore((state) => state.cycleRepeatMode);
+  const setPlaybackRate = usePlaybackStore((state) => state.setPlaybackRate);
+  const setSleepTimerMinutes = usePlaybackStore((state) => state.setSleepTimerMinutes);
+  const setSleepTimerEndOfTrack = usePlaybackStore((state) => state.setSleepTimerEndOfTrack);
+  const cancelSleepTimer = usePlaybackStore((state) => state.cancelSleepTimer);
   const playFromQueueIndex = usePlaybackStore((state) => state.playFromQueueIndex);
   const moveQueueItem = usePlaybackStore((state) => state.moveQueueItem);
   const removeFromQueue = usePlaybackStore((state) => state.removeFromQueue);
   const clearQueue = usePlaybackStore((state) => state.clearQueue);
+  const clearInfoMessage = usePlaybackStore((state) => state.clearInfoMessage);
   const clearError = usePlaybackStore((state) => state.clearError);
 
   const effectiveDurationMs = durationMs > 0 ? durationMs : (currentTrack?.durationMs ?? 0);
   const hasNext =
     (currentIndex >= 0 && currentIndex + 1 < queue.length) ||
     (repeatMode === 'all' && queue.length > 0);
+  const nextUpTrack = useMemo(() => {
+    if (queue.length === 0 || currentIndex < 0) {
+      return null;
+    }
+    if (currentIndex + 1 < queue.length) {
+      return queue[currentIndex + 1] ?? null;
+    }
+    if (repeatMode === 'all') {
+      return queue[0] ?? null;
+    }
+    return null;
+  }, [currentIndex, queue, repeatMode]);
+
   const queueSummary =
     queue.length > 0 && currentIndex >= 0
       ? STRINGS.player.queueCount(currentIndex + 1, queue.length)
@@ -83,6 +117,25 @@ export function PlayerScreen() {
     ? STRINGS.player.shuffleOnLabel
     : STRINGS.player.shuffleOffLabel;
   const repeatLabel = getRepeatLabel(repeatMode);
+
+  const sleepBadgeText =
+    sleepTimerMode === 'end_of_track'
+      ? STRINGS.player.sleepTimerEndOfTrackBadge
+      : sleepTimerMode === 'duration' && sleepTimerRemainingMs > 0
+        ? formatDurationMs(sleepTimerRemainingMs)
+        : null;
+
+  const handleSaveQueueToPlaylist = () => {
+    const persistedQueueTracks = queue.filter(
+      (item) => !item.id.startsWith('stream_') && item.providerId !== 'direct_audio_url',
+    );
+    if (persistedQueueTracks.length === 0) {
+      setQueueSaveWarning(STRINGS.player.saveQueueNoPersistedError);
+      return;
+    }
+    setQueueSaveWarning(null);
+    setPlaylistModalTracks(persistedQueueTracks);
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
@@ -135,6 +188,22 @@ export function PlayerScreen() {
         </View>
       ) : null}
 
+      {infoMessage ? (
+        <View style={styles.bannerWrap}>
+          <FeedbackBanner tone="info" message={infoMessage} onDismiss={clearInfoMessage} />
+        </View>
+      ) : null}
+
+      {queueSaveWarning ? (
+        <View style={styles.bannerWrap}>
+          <FeedbackBanner
+            tone="warning"
+            message={queueSaveWarning}
+            onDismiss={() => setQueueSaveWarning(null)}
+          />
+        </View>
+      ) : null}
+
       {libraryStatusMessage ? (
         <View style={styles.bannerWrap}>
           <FeedbackBanner
@@ -160,13 +229,20 @@ export function PlayerScreen() {
         >
           <View style={styles.queueTopActions}>
             <Pressable
+              onPress={handleSaveQueueToPlaylist}
+              accessibilityRole="button"
+              accessibilityLabel={STRINGS.accessibility.saveQueueAsPlaylistButton}
+              style={({ pressed }) => [styles.queueTopBtn, pressed ? styles.controlPressed : null]}
+            >
+              <Ionicons name="list-outline" size={16} color={COLORS.accent} />
+              <Text style={styles.saveQueueText}>{STRINGS.player.saveQueueButton}</Text>
+            </Pressable>
+
+            <Pressable
               onPress={clearQueue}
               accessibilityRole="button"
               accessibilityLabel={STRINGS.accessibility.clearQueueButton}
-              style={({ pressed }) => [
-                styles.clearQueueBtn,
-                pressed ? styles.controlPressed : null,
-              ]}
+              style={({ pressed }) => [styles.queueTopBtn, pressed ? styles.controlPressed : null]}
             >
               <Ionicons name="trash-outline" size={16} color={COLORS.error} />
               <Text style={styles.clearQueueText}>{STRINGS.player.clearQueueButton}</Text>
@@ -296,12 +372,66 @@ export function PlayerScreen() {
               </Pressable>
 
               <Pressable
-                onPress={() => setShowPlaylistModal(true)}
+                onPress={() => setPlaylistModalTracks([currentTrack])}
                 accessibilityRole="button"
                 accessibilityLabel={STRINGS.accessibility.addToPlaylistButton(currentTrack.title)}
                 style={styles.modeButton}
               >
                 <Ionicons name="list-outline" size={22} color={COLORS.textSecondary} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => setShowSpeedModal(true)}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.playbackSpeedButton(playbackRate)}
+                style={[styles.pillQuickBtn, playbackRate !== 1 ? styles.pillQuickBtnActive : null]}
+              >
+                <Ionicons
+                  name="speedometer-outline"
+                  size={16}
+                  color={playbackRate !== 1 ? COLORS.accent : COLORS.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.pillQuickText,
+                    playbackRate !== 1 ? styles.pillQuickTextActive : null,
+                  ]}
+                >
+                  {STRINGS.player.speedBadge(playbackRate)}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setShowSleepModal(true)}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.sleepTimerButton}
+                style={[
+                  styles.pillQuickBtn,
+                  sleepTimerMode !== 'off' ? styles.pillQuickBtnActive : null,
+                ]}
+              >
+                <Ionicons
+                  name={sleepTimerMode !== 'off' ? 'moon' : 'moon-outline'}
+                  size={16}
+                  color={sleepTimerMode !== 'off' ? COLORS.accent : COLORS.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.pillQuickText,
+                    sleepTimerMode !== 'off' ? styles.pillQuickTextActive : null,
+                  ]}
+                >
+                  {sleepBadgeText ?? STRINGS.player.sleepTimerLabel}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setShowTrackManagement(true)}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.manageTrackButton(currentTrack.title)}
+                style={styles.modeButton}
+              >
+                <Ionicons name="ellipsis-vertical" size={20} color={COLORS.textSecondary} />
               </Pressable>
             </View>
           ) : null}
@@ -342,12 +472,16 @@ export function PlayerScreen() {
 
             <Pressable
               onPress={() => void togglePlayPause()}
-              disabled={!currentTrack}
+              disabled={!currentTrack || isResolvingStream}
               accessibilityRole="button"
               accessibilityLabel={STRINGS.accessibility.playPauseButton(isPlaying)}
               style={[styles.playPauseButton, !currentTrack ? styles.controlDisabled : null]}
             >
-              <Ionicons name={isPlaying ? 'pause' : 'play'} size={32} color={COLORS.background} />
+              {isResolvingStream ? (
+                <ActivityIndicator size="small" color={COLORS.background} />
+              ) : (
+                <Ionicons name={isPlaying ? 'pause' : 'play'} size={32} color={COLORS.background} />
+              )}
             </Pressable>
 
             <Pressable
@@ -376,19 +510,192 @@ export function PlayerScreen() {
             </Pressable>
           </View>
 
+          {currentTrack ? (
+            <View style={styles.skipButtonsRow}>
+              <Pressable
+                onPress={() => void seekByMs(-10_000)}
+                disabled={!currentTrack}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.seekBackwardButton}
+                style={({ pressed }) => [
+                  styles.skipChipBtn,
+                  pressed ? styles.controlPressed : null,
+                ]}
+              >
+                <Ionicons name="play-back-outline" size={15} color={COLORS.textSecondary} />
+                <Text style={styles.skipChipText}>{STRINGS.player.seekBackwardLabel}</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void seekByMs(10_000)}
+                disabled={!currentTrack}
+                accessibilityRole="button"
+                accessibilityLabel={STRINGS.accessibility.seekForwardButton}
+                style={({ pressed }) => [
+                  styles.skipChipBtn,
+                  pressed ? styles.controlPressed : null,
+                ]}
+              >
+                <Text style={styles.skipChipText}>{STRINGS.player.seekForwardLabel}</Text>
+                <Ionicons name="play-forward-outline" size={15} color={COLORS.textSecondary} />
+              </Pressable>
+            </View>
+          ) : null}
+
           <Text style={styles.modeSummary}>
             {isResolvingStream
               ? STRINGS.player.resolvingStreamStatus
               : `${shuffleLabel} · ${repeatLabel}`}
           </Text>
+          {nextUpTrack ? (
+            <Text style={styles.nextUpPreview} numberOfLines={1}>
+              {STRINGS.player.upNextLabel(nextUpTrack.title)}
+            </Text>
+          ) : null}
         </ScrollView>
       )}
 
       <PlaylistPickerModal
-        visible={showPlaylistModal}
-        track={currentTrack}
-        onClose={() => setShowPlaylistModal(false)}
+        visible={playlistModalTracks.length > 0}
+        track={playlistModalTracks.length === 1 ? (playlistModalTracks[0] ?? null) : null}
+        tracks={playlistModalTracks}
+        onClose={() => setPlaylistModalTracks([])}
       />
+
+      <TrackManagementModal
+        visible={showTrackManagement}
+        track={currentTrack}
+        isFavorite={isCurrentFavorite}
+        isMissingFile={currentTrack ? missingTrackIds.includes(currentTrack.id) : false}
+        onClose={() => setShowTrackManagement(false)}
+        onAddToPlaylist={(target) => setPlaylistModalTracks([target])}
+      />
+
+      <Modal
+        visible={showSpeedModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSpeedModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowSpeedModal(false)}>
+          <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
+            <Text style={styles.modalTitle}>{STRINGS.player.speedModalTitle}</Text>
+            <View style={styles.modalOptionsWrap}>
+              {PLAYBACK_RATES.map((rate) => {
+                const selected = playbackRate === rate;
+                return (
+                  <Pressable
+                    key={rate}
+                    onPress={() => {
+                      setPlaybackRate(rate);
+                      setShowSpeedModal(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={STRINGS.accessibility.playbackSpeedOption(rate)}
+                    style={[styles.modalOptionChip, selected ? styles.modalOptionChipActive : null]}
+                  >
+                    <Text
+                      style={[
+                        styles.modalOptionText,
+                        selected ? styles.modalOptionTextActive : null,
+                      ]}
+                    >
+                      {STRINGS.player.speedBadge(rate)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <ActionButton
+              label={STRINGS.playlists.closeButton}
+              variant="secondary"
+              onPress={() => setShowSpeedModal(false)}
+            />
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={showSleepModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSleepModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowSleepModal(false)}>
+          <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
+            <Text style={styles.modalTitle}>{STRINGS.player.sleepTimerModalTitle}</Text>
+            <Text style={styles.modalSubtitle}>{STRINGS.player.sleepTimerModalDescription}</Text>
+
+            <View style={styles.modalOptionsList}>
+              {SLEEP_TIMER_PRESETS.map((minutes) => {
+                const label = STRINGS.player.sleepTimerMinutesOption(minutes);
+                return (
+                  <Pressable
+                    key={minutes}
+                    onPress={() => {
+                      setSleepTimerMinutes(minutes);
+                      setShowSleepModal(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={STRINGS.accessibility.sleepTimerOption(label)}
+                    style={styles.modalListOption}
+                  >
+                    <Ionicons name="time-outline" size={18} color={COLORS.accent} />
+                    <Text style={styles.modalOptionText}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+
+              <Pressable
+                onPress={() => {
+                  setSleepTimerEndOfTrack();
+                  setShowSleepModal(false);
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: sleepTimerMode === 'end_of_track' }}
+                accessibilityLabel={STRINGS.accessibility.sleepTimerOption(
+                  STRINGS.player.sleepTimerEndOfTrackOption,
+                )}
+                style={[
+                  styles.modalListOption,
+                  sleepTimerMode === 'end_of_track' ? styles.modalOptionChipActive : null,
+                ]}
+              >
+                <Ionicons name="musical-note-outline" size={18} color={COLORS.accent} />
+                <Text style={styles.modalOptionText}>
+                  {STRINGS.player.sleepTimerEndOfTrackOption}
+                </Text>
+              </Pressable>
+
+              {sleepTimerMode !== 'off' ? (
+                <Pressable
+                  onPress={() => {
+                    cancelSleepTimer();
+                    setShowSleepModal(false);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={STRINGS.accessibility.sleepTimerOption(
+                    STRINGS.player.sleepTimerOffOption,
+                  )}
+                  style={styles.modalListOption}
+                >
+                  <Ionicons name="close-circle-outline" size={18} color={COLORS.error} />
+                  <Text style={[styles.modalOptionText, { color: COLORS.error }]}>
+                    {STRINGS.player.sleepTimerOffOption}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <ActionButton
+              label={STRINGS.playlists.closeButton}
+              variant="secondary"
+              onPress={() => setShowSleepModal(false)}
+            />
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -497,10 +804,12 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   queueTopActions: {
-    alignItems: 'flex-end',
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    justifyContent: 'flex-end',
     marginBottom: SPACING.sm,
   },
-  clearQueueBtn: {
+  queueTopBtn: {
     alignItems: 'center',
     backgroundColor: COLORS.surface,
     borderColor: COLORS.border,
@@ -510,6 +819,11 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
     minHeight: 36,
     paddingHorizontal: SPACING.md,
+  },
+  saveQueueText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.accent,
+    fontWeight: '700',
   },
   clearQueueText: {
     ...TYPOGRAPHY.caption,
@@ -522,9 +836,127 @@ const styles = StyleSheet.create({
   quickActionsRow: {
     alignItems: 'center',
     flexDirection: 'row',
-    gap: SPACING.md,
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
     justifyContent: 'center',
     marginBottom: SPACING.md,
+  },
+  pillQuickBtn: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 5,
+    minHeight: 38,
+    paddingHorizontal: SPACING.sm + 4,
+  },
+  pillQuickBtnActive: {
+    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.accent,
+  },
+  pillQuickText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '700',
+  },
+  pillQuickTextActive: {
+    color: COLORS.accent,
+  },
+  skipButtonsRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: SPACING.md,
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
+  },
+  skipChipBtn: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 5,
+    minHeight: 36,
+    paddingHorizontal: SPACING.md,
+  },
+  skipChipText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  nextUpPreview: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textMuted,
+    marginTop: SPACING.xs,
+    textAlign: 'center',
+  },
+  modalBackdrop: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(11, 13, 18, 0.8)',
+    flex: 1,
+    justifyContent: 'center',
+    padding: SPACING.md,
+  },
+  modalCard: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.border,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    gap: SPACING.md,
+    padding: SPACING.md,
+    width: '100%',
+  },
+  modalTitle: {
+    ...TYPOGRAPHY.sectionTitle,
+    color: COLORS.textPrimary,
+  },
+  modalSubtitle: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  modalOptionsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+  },
+  modalOptionChip: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surfaceElevated,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.md,
+  },
+  modalOptionChipActive: {
+    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.accent,
+  },
+  modalOptionText: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    fontWeight: '600',
+  },
+  modalOptionTextActive: {
+    color: COLORS.accent,
+  },
+  modalOptionsList: {
+    gap: SPACING.xs,
+  },
+  modalListOption: {
+    alignItems: 'center',
+    backgroundColor: COLORS.surfaceElevated,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    minHeight: LAYOUT.minTouchTarget,
+    paddingHorizontal: SPACING.md,
   },
   seekSection: {
     marginBottom: SPACING.lg,

@@ -231,4 +231,26 @@ describe('playbackService', () => {
     expect(playlist.clear).toHaveBeenCalledTimes(1);
     expect(playlist.destroy).toHaveBeenCalledTimes(1);
   });
+
+  it('applies and clamps playback rate across existing and newly created playlists', async () => {
+    localPlaybackService.setPlaybackRate(1.5);
+    await localPlaybackService.loadQueueAndPlay(
+      [{ uri: 'file:///music/one.mp3', title: 'One' }],
+      0,
+      'off',
+    );
+    const playlist = (createAudioPlaylist as jest.Mock).mock.results[0]?.value as {
+      playbackRate?: number;
+    };
+    expect(playlist.playbackRate).toBe(1.5);
+
+    localPlaybackService.setPlaybackRate(4.0);
+    expect(playlist.playbackRate).toBe(2);
+
+    localPlaybackService.setPlaybackRate(0.1);
+    expect(playlist.playbackRate).toBe(0.5);
+
+    // Reset back to 1x so subsequent tests start cleanly
+    localPlaybackService.setPlaybackRate(1);
+  });
 });

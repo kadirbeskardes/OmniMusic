@@ -14,6 +14,12 @@ export interface PartialId3Metadata {
   readonly album: string | null;
 }
 
+export interface ExtractedEmbeddedArtwork {
+  readonly mimeType: 'image/jpeg' | 'image/png';
+  readonly extension: 'jpg' | 'png';
+  readonly data: Uint8Array;
+}
+
 const MAX_ID3V2_READ_BYTES = 65_536;
 const ID3V1_TAG_BYTES = 128;
 
@@ -337,4 +343,125 @@ export function formatDurationMs(durationMs: number | null): string {
     return `${hours}:${paddedMinutes}:${paddedSeconds}`;
   }
   return `${minutes}:${paddedSeconds}`;
+}
+
+export function formatTotalDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return '0 dk';
+  }
+  const totalMinutes = Math.floor(durationMs / 60_000);
+  if (totalMinutes < 1) {
+    const secs = Math.max(1, Math.round(durationMs / 1000));
+    return `${secs} sn`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours} sa ${minutes} dk` : `${hours} sa`;
+  }
+  return `${minutes} dk`;
+}
+
+function findZeroTerminator(bytes: Uint8Array, start: number, doubleByte: boolean): number {
+  if (!doubleByte) {
+    for (let i = start; i < bytes.length; i += 1) {
+      if (bytes[i] === 0) {
+        return i + 1;
+      }
+    }
+    return bytes.length;
+  }
+  for (let i = start; i + 1 < bytes.length; i += 2) {
+    if (bytes[i] === 0 && bytes[i + 1] === 0) {
+      return i + 2;
+    }
+  }
+  return bytes.length;
+}
+
+/**
+ * Extracts embedded JPEG/PNG album artwork from an ID3v2.3 or ID3v2.4 APIC frame.
+ */
+export function extractId3ArtworkFromBytes(
+  headerBytes: Uint8Array,
+): ExtractedEmbeddedArtwork | null {
+  if (headerBytes.length < 10 || decodeAscii(headerBytes, 0, 3) !== 'ID3') {
+    return null;
+  }
+  const majorVersion = headerBytes[3] ?? 0;
+  if (majorVersion !== 3 && majorVersion !== 4) {
+    return null;
+  }
+  const flags = headerBytes[5] ?? 0;
+  const tagSize = readSyncSafeInt(headerBytes, 6);
+  const tagEnd = Math.min(headerBytes.length, 10 + tagSize);
+
+  let offset = 10;
+  if ((flags & 0x40) !== 0 && offset + 4 <= tagEnd) {
+    const extSize =
+      majorVersion === 4 ? readSyncSafeInt(headerBytes, offset) : readUint32BE(headerBytes, offset);
+    offset += majorVersion === 4 ? extSize : extSize + 4;
+  }
+
+  while (offset + 10 <= tagEnd) {
+    const frameId = decodeAscii(headerBytes, offset, 4);
+    if (frameId === '\0\0\0\0' || !/^[A-Z0-9]{4}$/.test(frameId)) {
+      break;
+    }
+    const frameSize =
+      majorVersion === 4
+        ? readSyncSafeInt(headerBytes, offset + 4)
+        : readUint32BE(headerBytes, offset + 4);
+    if (frameSize <= 0 || offset + 10 + frameSize > tagEnd) {
+      break;
+    }
+
+    if (frameId === 'APIC') {
+      const payload = headerBytes.subarray(offset + 10, offset + 10 + frameSize);
+      if (payload.length < 8) {
+        return null;
+      }
+      const encoding = payload[0] ?? 0;
+      const mimeEnd = findZeroTerminator(payload, 1, false);
+      const rawMime = decodeLatin1(payload.subarray(1, Math.max(1, mimeEnd - 1)))
+        .trim()
+        .toLowerCase();
+      if (mimeEnd >= payload.length) {
+        return null;
+      }
+      // Skip picture type byte (1 byte) + description string (null terminated)
+      const descStart = mimeEnd + 1;
+      const isUtf16 = encoding === 1 || encoding === 2;
+      const imageStart = findZeroTerminator(payload, descStart, isUtf16);
+      if (imageStart >= payload.length) {
+        return null;
+      }
+      const imageBytes = payload.subarray(imageStart);
+      if (imageBytes.length < 16) {
+        return null;
+      }
+      const isPng =
+        rawMime === 'image/png' ||
+        (imageBytes[0] === 0x89 &&
+          imageBytes[1] === 0x50 &&
+          imageBytes[2] === 0x4e &&
+          imageBytes[3] === 0x47);
+      const isJpeg =
+        rawMime === 'image/jpeg' ||
+        rawMime === 'image/jpg' ||
+        (imageBytes[0] === 0xff && imageBytes[1] === 0xd8);
+      if (!isPng && !isJpeg) {
+        return null;
+      }
+      return {
+        mimeType: isPng ? 'image/png' : 'image/jpeg',
+        extension: isPng ? 'png' : 'jpg',
+        data: imageBytes,
+      };
+    }
+
+    offset += 10 + frameSize;
+  }
+
+  return null;
 }

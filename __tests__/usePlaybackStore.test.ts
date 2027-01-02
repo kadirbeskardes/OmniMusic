@@ -8,7 +8,9 @@ import {
 } from '@/services/playbackService';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import {
+  PLAYBACK_RATE_KEY,
   PLAYBACK_REPEAT_MODE_KEY,
+  PLAYBACK_SESSION_KEY,
   PLAYBACK_SHUFFLE_ENABLED_KEY,
   usePlaybackStore,
 } from '@/store/usePlaybackStore';
@@ -48,6 +50,7 @@ jest.mock('@/services/playbackService', () => ({
     insertInQueue: jest.fn(),
     removeFromQueue: jest.fn(),
     setRepeatMode: jest.fn(),
+    setPlaybackRate: jest.fn(),
     updateLockScreenMetadata: jest.fn(),
     play: jest.fn(),
     pause: jest.fn(),
@@ -429,5 +432,80 @@ describe('usePlaybackStore', () => {
     await Promise.resolve();
     expect(localPlaybackService.loadQueueAndPlay).toHaveBeenCalledTimes(loadCallsBeforeFinish + 1);
     expect(usePlaybackStore.getState().currentTrack?.id).toBe('trk_b');
+  });
+
+  it('supports playback rate, seekByMs, playShuffled, sleep timers, and session save/restore', async () => {
+    jest.useFakeTimers();
+    try {
+      await usePlaybackStore.getState().playTrack(TRACK_B, [TRACK_A, TRACK_B, TRACK_C]);
+
+      usePlaybackStore.getState().setPlaybackRate(1.5);
+      expect(usePlaybackStore.getState().playbackRate).toBe(1.5);
+      expect(localPlaybackService.setPlaybackRate).toHaveBeenCalledWith(1.5);
+      expect(setSetting).toHaveBeenCalledWith(expect.anything(), PLAYBACK_RATE_KEY, '1.5');
+
+      usePlaybackStore.setState({ positionMs: 25_000, durationMs: 200_000 });
+      await usePlaybackStore.getState().seekByMs(10_000);
+      expect(usePlaybackStore.getState().positionMs).toBe(35_000);
+      await usePlaybackStore.getState().seekByMs(-50_000);
+      expect(usePlaybackStore.getState().positionMs).toBe(0);
+
+      // Duration sleep timer counts down and pauses when expired
+      usePlaybackStore.getState().setSleepTimerMinutes(1);
+      expect(usePlaybackStore.getState().sleepTimerMode).toBe('duration');
+      expect(usePlaybackStore.getState().sleepTimerRemainingMs).toBe(60_000);
+
+      jest.advanceTimersByTime(60_000);
+      expect(usePlaybackStore.getState().sleepTimerMode).toBe('off');
+      expect(usePlaybackStore.getState().isPlaying).toBe(false);
+      expect(usePlaybackStore.getState().infoMessage).toBe(STRINGS.player.sleepTimerExpiredMessage);
+      expect(localPlaybackService.pause).toHaveBeenCalled();
+
+      // End-of-track sleep timer pauses playback on finish
+      usePlaybackStore.setState({ isPlaying: true });
+      usePlaybackStore.getState().setSleepTimerEndOfTrack();
+      expect(usePlaybackStore.getState().sleepTimerMode).toBe('end_of_track');
+      capturedStatusListener?.(makeStatus({ didJustFinish: true, playing: false }));
+      expect(usePlaybackStore.getState().sleepTimerMode).toBe('off');
+      expect(usePlaybackStore.getState().isPlaying).toBe(false);
+
+      // Save current session -> clear/reset -> load from settings -> restoreSavedSession
+      usePlaybackStore.setState({ positionMs: 42_000 });
+      await usePlaybackStore.getState().saveCurrentSession();
+      const sessionCalls = (setSetting as jest.Mock).mock.calls.filter(
+        (call) => call[1] === PLAYBACK_SESSION_KEY,
+      );
+      const savedJson = sessionCalls[sessionCalls.length - 1]?.[2] as string;
+      expect(savedJson).toContain('trk_b');
+
+      usePlaybackStore.getState().disposePlayback();
+      usePlaybackStore.setState({ currentTrack: null, queue: [], currentIndex: -1 });
+      (getSetting as jest.Mock).mockImplementation(async (_db: unknown, key: string) => {
+        if (key === PLAYBACK_RATE_KEY) return '1.25';
+        if (key === PLAYBACK_SESSION_KEY) return savedJson;
+        return null;
+      });
+      await usePlaybackStore.getState().loadPlaybackSettings();
+      expect(usePlaybackStore.getState().playbackRate).toBe(1.25);
+      expect(usePlaybackStore.getState().savedSession).toMatchObject({
+        trackId: 'trk_b',
+        positionMs: 42_000,
+      });
+
+      const restored = await usePlaybackStore
+        .getState()
+        .restoreSavedSession([TRACK_A, TRACK_B, TRACK_C], true);
+      expect(restored).toBe(true);
+      expect(usePlaybackStore.getState().currentTrack?.id).toBe('trk_b');
+      expect(usePlaybackStore.getState().positionMs).toBe(42_000);
+      expect(usePlaybackStore.getState().savedSession).toBeNull();
+
+      await usePlaybackStore.getState().playShuffled([TRACK_A, TRACK_B, TRACK_C]);
+      expect(usePlaybackStore.getState().isShuffleEnabled).toBe(true);
+      expect(usePlaybackStore.getState().queue).toHaveLength(3);
+    } finally {
+      usePlaybackStore.getState().cancelSleepTimer();
+      jest.useRealTimers();
+    }
   });
 });

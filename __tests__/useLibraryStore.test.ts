@@ -58,6 +58,8 @@ jest.mock('@/database/trackRepository', () => ({
   getFavoriteTrackIds: jest.fn(async () => []),
   getFavoriteTracks: jest.fn(async () => []),
   getPlayHistoryItems: jest.fn(async () => []),
+  getMostPlayedTracks: jest.fn(async () => []),
+  getListeningStats: jest.fn(async () => ({ totalPlays: 0, uniqueTracksPlayed: 0 })),
   toggleFavoriteTrack: jest.fn(async () => true),
   clearPlayHistory: jest.fn(async () => {}),
   updateTrackMetadata: jest.fn(async () => null),
@@ -78,6 +80,7 @@ jest.mock('@/database/playlistRepository', () => ({
   })),
   updatePlaylistMetadata: jest.fn(async () => {}),
   deletePlaylist: jest.fn(async () => {}),
+  duplicatePlaylist: jest.fn(async () => null),
   addTrackToPlaylist: jest.fn(async () => true),
   removeTrackFromPlaylist: jest.fn(async () => {}),
   moveTrackInPlaylist: jest.fn(async () => {}),
@@ -87,6 +90,27 @@ jest.mock('@/services/mediaLibraryService', () => ({
   checkAudioMediaPermission: jest.fn(async () => 'unknown'),
   requestAudioMediaPermission: jest.fn(async () => 'denied'),
   scanLocalMediaStoreAudio: jest.fn(async () => []),
+}));
+
+jest.mock('@/services/backupService', () => ({
+  BackupValidationError: class BackupValidationError extends Error {},
+  exportLibraryBackupToDevice: jest.fn(async () => ({
+    canceled: true,
+    fileName: null,
+    fileUri: null,
+    trackCount: 0,
+    playlistCount: 0,
+    favoriteCount: 0,
+  })),
+  exportPlaylistAsM3u: jest.fn(async () => ({ canceled: true, fileName: null })),
+  pickAndReadBackupJson: jest.fn(async () => ({ canceled: true, text: null })),
+  restoreLibraryBackupIntoDatabase: jest.fn(async () => ({
+    canceled: false,
+    importedTracks: 0,
+    restoredPlaylists: 0,
+    restoredFavorites: 0,
+    skippedItems: 0,
+  })),
 }));
 
 jest.mock('@/services/documentImportService', () => ({

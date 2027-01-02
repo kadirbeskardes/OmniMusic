@@ -1,11 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ActionButton';
 import { STRINGS } from '@/constants/strings';
+import type { RootStackParamList } from '@/navigation/types';
 import { isAppOwnedLocalFileUri } from '@/services/documentImportService';
 import { formatDurationMs } from '@/services/metadataParser';
+import { useAppShellStore } from '@/store/useAppShellStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
@@ -73,6 +77,7 @@ function TrackManagementModalContent({
   onAddToPlaylist,
   onPlayTrack,
 }: TrackManagementModalContentProps) {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const isAppOwnedFile = isAppOwnedLocalFileUri(track.localUri);
   const [mode, setMode] = useState<'menu' | 'edit' | 'confirmDelete'>('menu');
   const [titleInput, setTitleInput] = useState(track.title);
@@ -84,6 +89,9 @@ function TrackManagementModalContent({
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const updateTrackInfo = useLibraryStore((state) => state.updateTrackInfo);
   const deleteTracks = useLibraryStore((state) => state.deleteTracks);
+  const setLibraryFilter = useAppShellStore((state) => state.setLibraryFilter);
+  const setSelectedArtist = useAppShellStore((state) => state.setSelectedArtist);
+  const setSelectedAlbum = useAppShellStore((state) => state.setSelectedAlbum);
 
   const playTrack = usePlaybackStore((state) => state.playTrack);
   const playNextInQueue = usePlaybackStore((state) => state.playNextInQueue);
@@ -91,6 +99,31 @@ function TrackManagementModalContent({
 
   const artistDisplay = track.artist ?? STRINGS.common.unknownArtist;
   const durationLabel = formatDurationMs(track.durationMs);
+  const trimmedArtist = track.artist?.trim() ?? '';
+  const trimmedAlbum = track.album?.trim() ?? '';
+
+  const handleGoToArtist = () => {
+    if (!trimmedArtist) {
+      return;
+    }
+    onClose();
+    setLibraryFilter('artists');
+    setSelectedArtist(trimmedArtist);
+    navigation.navigate('MainTabs', { screen: 'Library' });
+  };
+
+  const handleGoToAlbum = () => {
+    if (!trimmedAlbum) {
+      return;
+    }
+    onClose();
+    setLibraryFilter('albums');
+    setSelectedAlbum({
+      title: trimmedAlbum,
+      artist: trimmedArtist || null,
+    });
+    navigation.navigate('MainTabs', { screen: 'Library' });
+  };
 
   const handleSaveEdit = async () => {
     const trimmedTitle = titleInput.trim();
@@ -295,6 +328,20 @@ function TrackManagementModalContent({
                   onAddToPlaylist(track);
                 }}
               />
+              {trimmedArtist ? (
+                <ActionItemRow
+                  icon="person-outline"
+                  label={STRINGS.trackManagement.goToArtistAction}
+                  onPress={handleGoToArtist}
+                />
+              ) : null}
+              {trimmedAlbum ? (
+                <ActionItemRow
+                  icon="disc-outline"
+                  label={STRINGS.trackManagement.goToAlbumAction}
+                  onPress={handleGoToAlbum}
+                />
+              ) : null}
               <ActionItemRow
                 icon="create-outline"
                 label={STRINGS.trackManagement.editMetadataAction}

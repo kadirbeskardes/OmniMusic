@@ -9,7 +9,7 @@ import { PlaylistPickerModal } from '@/components/PlaylistPickerModal';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { TrackManagementModal } from '@/components/TrackManagementModal';
 import { STRINGS } from '@/constants/strings';
-import { formatDurationMs } from '@/services/metadataParser';
+import { formatDurationMs, formatTotalDuration } from '@/services/metadataParser';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlaybackStore } from '@/store/usePlaybackStore';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '@/theme';
@@ -26,6 +26,7 @@ export function PlaylistsScreen() {
   const [renameDescription, setRenameDescription] = useState('');
   const [showAddTracksModal, setShowAddTracksModal] = useState(false);
   const [modalSearchQuery, setModalSearchQuery] = useState('');
+  const [playlistQuery, setPlaylistQuery] = useState('');
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistSummary | null>(null);
   const [managedTrack, setManagedTrack] = useState<Track | null>(null);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
@@ -45,11 +46,14 @@ export function PlaylistsScreen() {
   const addTrackToPlaylist = useLibraryStore((state) => state.addTrackToPlaylist);
   const removeTrackFromPlaylist = useLibraryStore((state) => state.removeTrackFromPlaylist);
   const movePlaylistTrack = useLibraryStore((state) => state.movePlaylistTrack);
+  const duplicatePlaylist = useLibraryStore((state) => state.duplicatePlaylist);
+  const exportPlaylistM3u = useLibraryStore((state) => state.exportPlaylistM3u);
   const clearMessages = useLibraryStore((state) => state.clearMessages);
 
   const currentTrackId = usePlaybackStore((state) => state.currentTrack?.id ?? null);
   const isPlaying = usePlaybackStore((state) => state.isPlaying);
   const playTrack = usePlaybackStore((state) => state.playTrack);
+  const playShuffled = usePlaybackStore((state) => state.playShuffled);
 
   const activePlaylist = useMemo(
     () => playlists.find((item) => item.id === activePlaylistId) ?? null,
@@ -64,6 +68,17 @@ export function PlaylistsScreen() {
     () => activePlaylistTracks.reduce((sum, item) => sum + (item.durationMs ?? 0), 0),
     [activePlaylistTracks],
   );
+  const filteredPlaylists = useMemo(() => {
+    const q = playlistQuery.trim().toLocaleLowerCase('tr');
+    if (!q) {
+      return playlists;
+    }
+    return playlists.filter(
+      (pl) =>
+        pl.name.toLocaleLowerCase('tr').includes(q) ||
+        (pl.description ?? '').toLocaleLowerCase('tr').includes(q),
+    );
+  }, [playlistQuery, playlists]);
   const filteredModalTracks = useMemo(() => {
     const q = modalSearchQuery.trim().toLocaleLowerCase('tr');
     if (!q) {
@@ -210,7 +225,7 @@ export function PlaylistsScreen() {
                   {totalPlaylistDurationMs > 0
                     ? STRINGS.playlists.playlistDurationLabel(
                         activePlaylistTracks.length,
-                        formatDurationMs(totalPlaylistDurationMs),
+                        formatTotalDuration(totalPlaylistDurationMs),
                       )
                     : STRINGS.common.trackCount(activePlaylistTracks.length)}
                 </Text>
@@ -234,6 +249,19 @@ export function PlaylistsScreen() {
               </View>
               <View style={styles.actionCell}>
                 <ActionButton
+                  label={STRINGS.playlists.shufflePlayButton}
+                  icon="shuffle"
+                  variant="secondary"
+                  disabled={activePlaylistTracks.length === 0}
+                  onPress={() => void playShuffled(activePlaylistTracks)}
+                  accessibilityLabel={STRINGS.accessibility.shufflePlaylistButton}
+                />
+              </View>
+            </View>
+
+            <View style={styles.actionsRow}>
+              <View style={styles.actionCell}>
+                <ActionButton
                   label={STRINGS.playlists.addTracksButton}
                   icon="add-outline"
                   variant="secondary"
@@ -241,9 +269,28 @@ export function PlaylistsScreen() {
                   accessibilityLabel={STRINGS.accessibility.addTracksToPlaylistButton}
                 />
               </View>
+              <View style={styles.actionCell}>
+                <ActionButton
+                  label={STRINGS.playlists.duplicateButton}
+                  icon="copy-outline"
+                  variant="secondary"
+                  onPress={() => void duplicatePlaylist(activePlaylist.id)}
+                  accessibilityLabel={STRINGS.accessibility.duplicatePlaylistButton}
+                />
+              </View>
             </View>
 
             <View style={styles.actionsRow}>
+              <View style={styles.actionCell}>
+                <ActionButton
+                  label={STRINGS.playlists.exportM3uButton}
+                  icon="share-outline"
+                  variant="secondary"
+                  disabled={activePlaylistTracks.length === 0}
+                  onPress={() => void exportPlaylistM3u(activePlaylist.id)}
+                  accessibilityLabel={STRINGS.accessibility.exportPlaylistM3uButton}
+                />
+              </View>
               <View style={styles.actionCell}>
                 <ActionButton
                   label={STRINGS.playlists.renameButton}
@@ -253,18 +300,15 @@ export function PlaylistsScreen() {
                   accessibilityLabel={STRINGS.accessibility.renamePlaylistButton}
                 />
               </View>
-              <View style={styles.actionCell}>
-                <ActionButton
-                  label={STRINGS.playlists.deleteButton}
-                  icon="trash-outline"
-                  variant="secondary"
-                  onPress={() => setPendingDeletePlaylist(activePlaylist)}
-                  accessibilityLabel={STRINGS.accessibility.deletePlaylistButton(
-                    activePlaylist.name,
-                  )}
-                />
-              </View>
             </View>
+
+            <ActionButton
+              label={STRINGS.playlists.deleteButton}
+              icon="trash-outline"
+              variant="secondary"
+              onPress={() => setPendingDeletePlaylist(activePlaylist)}
+              accessibilityLabel={STRINGS.accessibility.deletePlaylistButton(activePlaylist.name)}
+            />
           </View>
 
           {activePlaylistTracks.length === 0 ? (
@@ -503,6 +547,19 @@ export function PlaylistsScreen() {
             </View>
           ) : null}
 
+          {playlists.length > 3 ? (
+            <View style={styles.searchWrap}>
+              <TextInput
+                value={playlistQuery}
+                onChangeText={setPlaylistQuery}
+                placeholder={STRINGS.playlists.searchPlaylistsPlaceholder}
+                placeholderTextColor={COLORS.textMuted}
+                style={styles.input}
+                accessibilityLabel={STRINGS.playlists.searchPlaylistsPlaceholder}
+              />
+            </View>
+          ) : null}
+
           {playlists.length === 0 ? (
             <EmptyStateCard
               icon="list-outline"
@@ -511,7 +568,7 @@ export function PlaylistsScreen() {
             />
           ) : (
             <View>
-              {playlists.map((playlist) => (
+              {filteredPlaylists.map((playlist) => (
                 <View key={playlist.id} style={styles.playlistCard}>
                   <Pressable
                     onPress={() => void openPlaylist(playlist.id)}
@@ -607,6 +664,9 @@ export function PlaylistsScreen() {
 
 const styles = StyleSheet.create({
   topActionWrap: {
+    marginBottom: SPACING.md,
+  },
+  searchWrap: {
     marginBottom: SPACING.md,
   },
   createCard: {

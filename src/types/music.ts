@@ -15,6 +15,12 @@ export type PlaybackMode = 'local_file' | 'authorized_stream' | 'extracted_strea
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type PlaybackRate = 0.75 | 1 | 1.25 | 1.5 | 2;
+
+export const PLAYBACK_RATES: readonly PlaybackRate[] = [0.75, 1, 1.25, 1.5, 2];
+
+export type SleepTimerMode = 'off' | 'duration' | 'end_of_track';
+
 export type TrackSortOrder = 'title_asc' | 'artist_asc' | 'recent_added' | 'duration_desc';
 
 export interface Track {
@@ -111,4 +117,46 @@ export interface DatabaseInspection {
   readonly schemaVersion: number;
   readonly tableCounts: readonly DatabaseTableCount[];
   readonly recentTrackTitles: readonly string[];
+}
+
+export interface MostPlayedTrackItem {
+  readonly track: Track;
+  readonly playCount: number;
+  readonly lastPlayedAt: string;
+}
+
+export interface ListeningStats {
+  readonly totalPlays: number;
+  readonly uniqueTracksPlayed: number;
+}
+
+export interface SavedPlaybackSession {
+  readonly trackId: string;
+  readonly queueTrackIds: readonly string[];
+  readonly positionMs: number;
+  readonly savedAt: string;
+}
+
+export interface DuplicateTrackGroup {
+  readonly key: string;
+  readonly title: string;
+  readonly artist: string | null;
+  readonly tracks: readonly Track[];
+}
+
+export interface BackupExportResult {
+  readonly canceled: boolean;
+  readonly fileName: string | null;
+  readonly fileUri: string | null;
+  readonly trackCount: number;
+  readonly playlistCount: number;
+  readonly favoriteCount: number;
+}
+
+export interface BackupImportResult {
+  readonly canceled: boolean;
+  readonly importedTracks: number;
+  readonly restoredPlaylists: number;
+  readonly restoredFavorites: number;
+  readonly skippedItems: number;
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import { STRINGS } from '@/constants/strings';
 import { PlayerScreen } from '@/features/player/PlayerScreen';
@@ -41,6 +41,7 @@ jest.mock('@/services/playbackService', () => ({
     insertInQueue: jest.fn(),
     removeFromQueue: jest.fn(),
     setRepeatMode: jest.fn(),
+    setPlaybackRate: jest.fn(),
     updateLockScreenMetadata: jest.fn(),
     play: jest.fn(),
     pause: jest.fn(),
@@ -208,5 +209,48 @@ describe('PlayerScreen', () => {
 
     await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.dismissBanner));
     expect(screen.queryByText(STRINGS.playlists.addedToPlaylist('Yolculuk'))).toBeNull();
+  });
+
+  it('supports quick skip -10s/+10s, playback speed modal, sleep timer modal, and saving queue to playlist', async () => {
+    await usePlaybackStore.getState().playTrack(TRACK_1, [TRACK_1, TRACK_2]);
+    usePlaybackStore.setState({ positionMs: 30_000, durationMs: 180_000 });
+
+    await render(<PlayerScreen />);
+
+    // Next-up preview
+    expect(screen.getByText(STRINGS.player.upNextLabel('Second Song'))).toBeTruthy();
+
+    // Quick skip +10s / -10s
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.seekForwardButton));
+    expect(usePlaybackStore.getState().positionMs).toBe(40_000);
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.seekBackwardButton));
+    expect(usePlaybackStore.getState().positionMs).toBe(30_000);
+
+    // Playback speed modal -> select 1.5x
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playbackSpeedButton(1)));
+    expect(screen.getByText(STRINGS.player.speedModalTitle)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.playbackSpeedOption(1.5)));
+    expect(usePlaybackStore.getState().playbackRate).toBe(1.5);
+
+    // Sleep timer modal -> select end of track
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.sleepTimerButton));
+    expect(screen.getByText(STRINGS.player.sleepTimerModalTitle)).toBeTruthy();
+    await fireEvent.press(
+      screen.getByLabelText(
+        STRINGS.accessibility.sleepTimerOption(STRINGS.player.sleepTimerEndOfTrackOption),
+      ),
+    );
+    expect(usePlaybackStore.getState().sleepTimerMode).toBe('end_of_track');
+    expect(screen.getByText(STRINGS.player.sleepTimerEndOfTrackBadge)).toBeTruthy();
+
+    // Save queue to playlist from queue view
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.toggleQueueView));
+    await fireEvent.press(screen.getByLabelText(STRINGS.accessibility.saveQueueAsPlaylistButton));
+    expect(await screen.findByText(STRINGS.playlists.pickerTitle)).toBeTruthy();
+    expect(screen.getByText('2 parça')).toBeTruthy();
+
+    await act(async () => {
+      usePlaybackStore.getState().cancelSleepTimer();
+    });
   });
 });

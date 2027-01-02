@@ -46,6 +46,7 @@ jest.mock('@/services/playbackService', () => ({
     insertInQueue: jest.fn(),
     removeFromQueue: jest.fn(),
     setRepeatMode: jest.fn(),
+    setPlaybackRate: jest.fn(),
     updateLockScreenMetadata: jest.fn(),
     play: jest.fn(),
     pause: jest.fn(),

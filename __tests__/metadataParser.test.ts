@@ -1,5 +1,7 @@
 import {
+  extractId3ArtworkFromBytes,
   formatDurationMs,
+  formatTotalDuration,
   parseFilenameMetadata,
   parseId3TagsFromBytes,
   readAudioMetadataFromFile,
@@ -219,10 +221,60 @@ describe('metadataParser', () => {
     });
   });
 
-  it('formats durations into m:ss and h:mm:ss', () => {
+  it('formats durations into m:ss and h:mm:ss and summarizes total durations', () => {
     expect(formatDurationMs(null)).toBe('--:--');
     expect(formatDurationMs(0)).toBe('--:--');
     expect(formatDurationMs(65_000)).toBe('1:05');
     expect(formatDurationMs(3_661_000)).toBe('1:01:01');
+
+    expect(formatTotalDuration(0)).toBe('0 dk');
+    expect(formatTotalDuration(45_000)).toBe('45 sn');
+    expect(formatTotalDuration(18 * 60_000)).toBe('18 dk');
+    expect(formatTotalDuration(90 * 60_000)).toBe('1 sa 30 dk');
+    expect(formatTotalDuration(120 * 60_000)).toBe('2 sa');
+  });
+
+  it('extracts embedded JPEG and PNG APIC artwork from ID3v2 headers and rejects invalid frames', () => {
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(24).fill(0xaa)]);
+    const apicPayload = concatBytes([
+      new Uint8Array([0]), // encoding latin1
+      encodeAsciiBytes('image/jpeg'),
+      new Uint8Array([0, 3, 0]), // NUL + picType=3 + empty description NUL
+      jpegBytes,
+    ]);
+    const apicSize = apicPayload.length;
+    const apicHeader = new Uint8Array(10);
+    apicHeader.set(encodeAsciiBytes('APIC'), 0);
+    apicHeader[4] = (apicSize >>> 24) & 0xff;
+    apicHeader[5] = (apicSize >>> 16) & 0xff;
+    apicHeader[6] = (apicSize >>> 8) & 0xff;
+    apicHeader[7] = apicSize & 0xff;
+
+    const tagWithJpeg = buildId3v2Tag(3, [concatBytes([apicHeader, apicPayload])]);
+    const extractedJpeg = extractId3ArtworkFromBytes(tagWithJpeg);
+    expect(extractedJpeg).toMatchObject({
+      mimeType: 'image/jpeg',
+      extension: 'jpg',
+    });
+    expect(Array.from(extractedJpeg?.data ?? [])).toEqual(Array.from(jpegBytes));
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new Array(24).fill(0x55)]);
+    const pngPayload = concatBytes([
+      new Uint8Array([1]), // UTF-16 description
+      encodeAsciiBytes('image/png'),
+      new Uint8Array([0, 3, 0, 0]), // NUL + picType + UTF-16 empty desc
+      pngBytes,
+    ]);
+    const pngSize = pngPayload.length;
+    const pngHeader = new Uint8Array(10);
+    pngHeader.set(encodeAsciiBytes('APIC'), 0);
+    pngHeader.set(encodeSyncSafe(pngSize), 4);
+    const tagWithPng = buildId3v2Tag(4, [concatBytes([pngHeader, pngPayload])]);
+    expect(extractId3ArtworkFromBytes(tagWithPng)).toMatchObject({
+      mimeType: 'image/png',
+      extension: 'png',
+    });
+
+    expect(extractId3ArtworkFromBytes(new Uint8Array(5))).toBeNull();
   });
 });

@@ -18,12 +18,21 @@ import {
 } from '@/services/playbackService';
 import { registerPlaybackTrackSyncHandler } from '@/store/trackSyncBridge';
 import { useLibraryStore } from '@/store/useLibraryStore';
-import type { RepeatMode, Track } from '@/types/music';
+import type {
+  PlaybackRate,
+  RepeatMode,
+  SavedPlaybackSession,
+  SleepTimerMode,
+  Track,
+} from '@/types/music';
 
 export const PLAYBACK_REPEAT_MODE_KEY = 'playback.repeatMode';
 export const PLAYBACK_SHUFFLE_ENABLED_KEY = 'playback.shuffleEnabled';
+export const PLAYBACK_RATE_KEY = 'playback.rate';
+export const PLAYBACK_SESSION_KEY = 'playback.session';
 
 type NativeQueueMode = 'full' | 'single_lazy';
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface PlaybackState {
   readonly originalQueue: readonly Track[];
@@ -37,6 +46,11 @@ interface PlaybackState {
   readonly durationMs: number;
   readonly isShuffleEnabled: boolean;
   readonly repeatMode: RepeatMode;
+  readonly playbackRate: PlaybackRate;
+  readonly sleepTimerMode: SleepTimerMode;
+  readonly sleepTimerRemainingMs: number;
+  readonly savedSession: SavedPlaybackSession | null;
+  readonly infoMessage: string | null;
   readonly errorMessage: string | null;
   readonly loadPlaybackSettings: () => Promise<void>;
   readonly playTrack: (
@@ -44,6 +58,7 @@ interface PlaybackState {
     queue?: readonly Track[],
     options?: TrackStreamResolutionOptions,
   ) => Promise<void>;
+  readonly playShuffled: (tracks: readonly Track[]) => Promise<void>;
   readonly playFromQueueIndex: (
     index: number,
     options?: TrackStreamResolutionOptions,
@@ -56,11 +71,23 @@ interface PlaybackState {
   readonly playNext: () => Promise<void>;
   readonly playPrevious: () => Promise<void>;
   readonly seekToMs: (targetMs: number) => Promise<void>;
+  readonly seekByMs: (deltaMs: number) => Promise<void>;
   readonly toggleShuffle: () => void;
   readonly cycleRepeatMode: () => void;
+  readonly setPlaybackRate: (rate: PlaybackRate) => void;
+  readonly setSleepTimerMinutes: (minutes: number) => void;
+  readonly setSleepTimerEndOfTrack: () => void;
+  readonly cancelSleepTimer: () => void;
+  readonly saveCurrentSession: () => Promise<void>;
+  readonly restoreSavedSession: (
+    libraryTracks: readonly Track[],
+    autoplay?: boolean,
+  ) => Promise<boolean>;
+  readonly dismissSavedSession: () => void;
   readonly clearQueue: () => void;
   readonly syncUpdatedTrack: (updatedTrack: Track) => void;
   readonly removeTracksFromQueue: (trackIds: readonly string[]) => Promise<void>;
+  readonly clearInfoMessage: () => void;
   readonly clearError: () => void;
   readonly disposePlayback: () => void;
 }
@@ -72,6 +99,14 @@ let retriedErrorRequestId = -1;
 let hasFinishedCurrentTrack = false;
 let hasUserModifiedPlaybackMode = false;
 let nativeQueueMode: NativeQueueMode = 'full';
+let sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
+
+function clearSleepTimerInterval(): void {
+  if (sleepTimerInterval !== null) {
+    clearInterval(sleepTimerInterval);
+    sleepTimerInterval = null;
+  }
+}
 
 function isExpiredAuthorizedStreamTrack(track: Track): boolean {
   if (track.playbackMode !== 'authorized_stream' || !track.expiresAt) {
@@ -137,6 +172,58 @@ function parseRepeatMode(raw: string | null): RepeatMode | null {
     return raw;
   }
   return null;
+}
+
+function parsePlaybackRate(raw: string | null): PlaybackRate | null {
+  if (!raw) {
+    return null;
+  }
+  const num = Number(raw);
+  if (num === 0.75 || num === 1 || num === 1.25 || num === 1.5 || num === 2) {
+    return num;
+  }
+  return null;
+}
+
+function parseSavedSession(raw: string | null): SavedPlaybackSession | null {
+  if (!raw || !raw.trim()) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).some((key) => PROTOTYPE_POLLUTION_KEYS.has(key))) {
+      return null;
+    }
+    const trackId = typeof record.trackId === 'string' ? record.trackId.trim() : '';
+    if (!trackId) {
+      return null;
+    }
+    const rawQueueIds = Array.isArray(record.queueTrackIds) ? record.queueTrackIds : [];
+    const queueTrackIds = rawQueueIds
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, 100);
+    const positionMs =
+      typeof record.positionMs === 'number' && Number.isFinite(record.positionMs)
+        ? Math.max(0, Math.round(record.positionMs))
+        : 0;
+    const savedAt =
+      typeof record.savedAt === 'string' && record.savedAt.trim()
+        ? record.savedAt
+        : new Date().toISOString();
+
+    return {
+      trackId,
+      queueTrackIds: queueTrackIds.length > 0 ? queueTrackIds : [trackId],
+      positionMs,
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function toNativeRepeatMode(repeatMode: RepeatMode): RepeatMode {
@@ -309,6 +396,20 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     }
 
     if (status.didJustFinish && activeTrack) {
+      if (get().sleepTimerMode === 'end_of_track') {
+        clearSleepTimerInterval();
+        localPlaybackService.pause();
+        hasFinishedCurrentTrack = true;
+        set({
+          isPlaying: false,
+          positionMs: 0,
+          sleepTimerMode: 'off',
+          sleepTimerRemainingMs: 0,
+          infoMessage: STRINGS.player.sleepTimerExpiredMessage,
+        });
+        return;
+      }
+
       const { repeatMode, queue, currentIndex } = get();
       if (nativeQueueMode === 'single_lazy' && repeatMode !== 'one') {
         const hasMore = currentIndex + 1 < queue.length;
@@ -333,7 +434,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     if (nativeQueueMode !== 'full') {
       return;
     }
-    const { queue, currentIndex, currentTrack } = get();
+    const { queue, currentIndex, currentTrack, sleepTimerMode } = get();
     const nextTrack = queue[event.currentIndex];
     if (!nextTrack) {
       return;
@@ -345,6 +446,24 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     const requestId = ++activePlayRequestId;
     syncedDurationTrackId = null;
     hasFinishedCurrentTrack = false;
+
+    if (sleepTimerMode === 'end_of_track') {
+      clearSleepTimerInterval();
+      localPlaybackService.pause();
+      set({
+        currentIndex: event.currentIndex,
+        currentTrack: nextTrack,
+        isPlaying: false,
+        positionMs: 0,
+        durationMs: nextTrack.durationMs ?? 0,
+        sleepTimerMode: 'off',
+        sleepTimerRemainingMs: 0,
+        infoMessage: STRINGS.player.sleepTimerExpiredMessage,
+        errorMessage: null,
+      });
+      localPlaybackService.updateLockScreenMetadata(toPlaybackItem(nextTrack));
+      return;
+    }
 
     set({
       currentIndex: event.currentIndex,
@@ -377,19 +496,35 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
     durationMs: 0,
     isShuffleEnabled: false,
     repeatMode: 'off',
+    playbackRate: 1,
+    sleepTimerMode: 'off',
+    sleepTimerRemainingMs: 0,
+    savedSession: null,
+    infoMessage: null,
     errorMessage: null,
 
+    clearInfoMessage: () => set({ infoMessage: null }),
     clearError: () => set({ errorMessage: null }),
 
     loadPlaybackSettings: async () => {
       try {
-        const [savedRepeat, savedShuffle] = await runWithDatabase(async (db) => {
-          const repeatRaw = await getSetting(db, PLAYBACK_REPEAT_MODE_KEY);
-          const shuffleRaw = await getSetting(db, PLAYBACK_SHUFFLE_ENABLED_KEY);
-          return [repeatRaw, shuffleRaw] as const;
-        });
+        const [savedRepeat, savedShuffle, savedRate, savedSessionRaw] = await runWithDatabase(
+          async (db) => {
+            const repeatRaw = await getSetting(db, PLAYBACK_REPEAT_MODE_KEY);
+            const shuffleRaw = await getSetting(db, PLAYBACK_SHUFFLE_ENABLED_KEY);
+            const rateRaw = await getSetting(db, PLAYBACK_RATE_KEY);
+            const sessionRaw = await getSetting(db, PLAYBACK_SESSION_KEY);
+            return [repeatRaw, shuffleRaw, rateRaw, sessionRaw] as const;
+          },
+        );
+
+        const parsedRate = parsePlaybackRate(savedRate);
+        const parsedSession = parseSavedSession(savedSessionRaw);
 
         if (hasUserModifiedPlaybackMode) {
+          if (parsedSession && get().currentTrack === null) {
+            set({ savedSession: parsedSession });
+          }
           return;
         }
 
@@ -399,10 +534,15 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         set((state) => ({
           repeatMode: parsedRepeat ?? state.repeatMode,
           isShuffleEnabled: savedShuffle !== null ? parsedShuffle : state.isShuffleEnabled,
+          playbackRate: parsedRate ?? state.playbackRate,
+          savedSession: state.currentTrack === null ? parsedSession : state.savedSession,
         }));
 
         if (parsedRepeat && get().currentTrack === null) {
           localPlaybackService.setRepeatMode(toNativeRepeatMode(parsedRepeat));
+        }
+        if (parsedRate && get().currentTrack === null) {
+          localPlaybackService.setPlaybackRate?.(parsedRate);
         }
       } catch {
         // Non-fatal playback settings read failure.
@@ -413,6 +553,10 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       if (!isTrackPlayableInApp(track)) {
         set({ errorMessage: getUnplayableTrackError(track) });
         return;
+      }
+
+      if (get().savedSession !== null) {
+        set({ savedSession: null });
       }
 
       const requestId = ++activePlayRequestId;
@@ -687,6 +831,10 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         return;
       }
 
+      if (get().savedSession !== null) {
+        set({ savedSession: null });
+      }
+
       const { currentTrack, queue, originalQueue } = get();
       if (!currentTrack || queue.length === 0) {
         await get().playTrack(track, [track]);
@@ -710,6 +858,10 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       if (!isTrackPlayableInApp(track)) {
         set({ errorMessage: getUnplayableTrackError(track) });
         return;
+      }
+
+      if (get().savedSession !== null) {
+        set({ savedSession: null });
       }
 
       const { currentTrack, currentIndex, queue, originalQueue } = get();
@@ -871,6 +1023,21 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       }
     },
 
+    playShuffled: async (tracks) => {
+      const playable = tracks.filter((item) => isTrackPlayableInApp(item));
+      if (playable.length === 0) {
+        return;
+      }
+      hasUserModifiedPlaybackMode = true;
+      set({ isShuffleEnabled: true });
+      void persistPlaybackSetting(PLAYBACK_SHUFFLE_ENABLED_KEY, 'true');
+      const randomIndex = Math.floor(Math.random() * playable.length);
+      const startTrack = playable[randomIndex] ?? playable[0];
+      if (startTrack) {
+        await get().playTrack(startTrack, playable);
+      }
+    },
+
     togglePlayPause: async () => {
       const { currentTrack, isPlaying, isResolvingStream } = get();
       if (!currentTrack || isResolvingStream) {
@@ -881,6 +1048,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         if (isPlaying) {
           localPlaybackService.pause();
           set({ isPlaying: false });
+          void get().saveCurrentSession();
         } else {
           if (hasFinishedCurrentTrack) {
             await localPlaybackService.seekToSeconds(0);
@@ -946,6 +1114,14 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       }
     },
 
+    seekByMs: async (deltaMs) => {
+      const { currentTrack, positionMs } = get();
+      if (!currentTrack) {
+        return;
+      }
+      await get().seekToMs(positionMs + deltaMs);
+    },
+
     toggleShuffle: () => {
       hasUserModifiedPlaybackMode = true;
       const { isShuffleEnabled, originalQueue, currentTrack, queue, repeatMode } = get();
@@ -988,6 +1164,120 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       void persistPlaybackSetting(PLAYBACK_REPEAT_MODE_KEY, nextMode);
     },
 
+    setPlaybackRate: (rate) => {
+      hasUserModifiedPlaybackMode = true;
+      set({ playbackRate: rate });
+      localPlaybackService.setPlaybackRate?.(rate);
+      void persistPlaybackSetting(PLAYBACK_RATE_KEY, String(rate));
+    },
+
+    setSleepTimerMinutes: (minutes) => {
+      const safeMinutes = Math.max(1, Math.min(240, Math.round(minutes)));
+      clearSleepTimerInterval();
+      const durationMs = safeMinutes * 60 * 1000;
+      set({
+        sleepTimerMode: 'duration',
+        sleepTimerRemainingMs: durationMs,
+        infoMessage: null,
+      });
+
+      sleepTimerInterval = setInterval(() => {
+        const state = get();
+        if (state.sleepTimerMode !== 'duration') {
+          clearSleepTimerInterval();
+          return;
+        }
+        const nextRemaining = state.sleepTimerRemainingMs - 1000;
+        if (nextRemaining <= 0) {
+          clearSleepTimerInterval();
+          localPlaybackService.pause();
+          set({
+            isPlaying: false,
+            sleepTimerMode: 'off',
+            sleepTimerRemainingMs: 0,
+            infoMessage: STRINGS.player.sleepTimerExpiredMessage,
+          });
+          void get().saveCurrentSession();
+          return;
+        }
+        set({ sleepTimerRemainingMs: nextRemaining });
+      }, 1000);
+    },
+
+    setSleepTimerEndOfTrack: () => {
+      clearSleepTimerInterval();
+      set({
+        sleepTimerMode: 'end_of_track',
+        sleepTimerRemainingMs: 0,
+        infoMessage: null,
+      });
+    },
+
+    cancelSleepTimer: () => {
+      clearSleepTimerInterval();
+      set({
+        sleepTimerMode: 'off',
+        sleepTimerRemainingMs: 0,
+      });
+    },
+
+    saveCurrentSession: async () => {
+      const { currentTrack, queue, positionMs } = get();
+      if (!currentTrack || !isPersistedLibraryTrack(currentTrack)) {
+        return;
+      }
+      const persistedQueueIds = queue
+        .filter((item) => isPersistedLibraryTrack(item))
+        .map((item) => item.id)
+        .slice(0, 100);
+      if (!persistedQueueIds.includes(currentTrack.id)) {
+        persistedQueueIds.unshift(currentTrack.id);
+      }
+      const session: SavedPlaybackSession = {
+        trackId: currentTrack.id,
+        queueTrackIds: persistedQueueIds,
+        positionMs: Math.max(0, Math.round(positionMs)),
+        savedAt: new Date().toISOString(),
+      };
+      await persistPlaybackSetting(PLAYBACK_SESSION_KEY, JSON.stringify(session));
+    },
+
+    restoreSavedSession: async (libraryTracks, autoplay = true) => {
+      const session = get().savedSession;
+      if (!session) {
+        return false;
+      }
+      const trackById = new Map(libraryTracks.map((item) => [item.id, item]));
+      const targetTrack = trackById.get(session.trackId);
+      if (!targetTrack) {
+        set({ savedSession: null });
+        void persistPlaybackSetting(PLAYBACK_SESSION_KEY, '');
+        return false;
+      }
+      const restoredQueue = session.queueTrackIds
+        .map((id) => trackById.get(id))
+        .filter((item): item is Track => item !== undefined);
+      const queue = restoredQueue.some((item) => item.id === targetTrack.id)
+        ? restoredQueue
+        : [targetTrack, ...restoredQueue];
+
+      set({ savedSession: null });
+      await get().playTrack(targetTrack, queue);
+      if (session.positionMs > 0) {
+        await get().seekToMs(session.positionMs);
+      }
+      if (!autoplay && get().isPlaying) {
+        localPlaybackService.pause();
+        set({ isPlaying: false });
+      }
+      return true;
+    },
+
+    dismissSavedSession: () => {
+      set({ savedSession: null });
+      void persistPlaybackSetting(PLAYBACK_SESSION_KEY, '');
+    },
+
     clearQueue: () => {
       activePlayRequestId += 1;
       handledFinishRequestId = -1;
@@ -995,7 +1285,9 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       syncedDurationTrackId = null;
       hasFinishedCurrentTrack = false;
       nativeQueueMode = 'full';
+      clearSleepTimerInterval();
       localPlaybackService.dispose();
+      void persistPlaybackSetting(PLAYBACK_SESSION_KEY, '');
       set({
         originalQueue: [],
         queue: [],
@@ -1006,6 +1298,9 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
         isResolvingStream: false,
         positionMs: 0,
         durationMs: 0,
+        sleepTimerMode: 'off',
+        sleepTimerRemainingMs: 0,
+        savedSession: null,
         errorMessage: null,
       });
     },
@@ -1053,12 +1348,16 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => {
       hasFinishedCurrentTrack = false;
       hasUserModifiedPlaybackMode = false;
       nativeQueueMode = 'full';
+      clearSleepTimerInterval();
       localPlaybackService.dispose();
       set({
         isPlaying: false,
         isLoaded: false,
         isResolvingStream: false,
         positionMs: 0,
+        sleepTimerMode: 'off',
+        sleepTimerRemainingMs: 0,
+        infoMessage: null,
       });
     },
   };

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { STRINGS } from '@/constants/strings';
 import type { RootStackParamList } from '@/navigation/types';
@@ -106,6 +106,7 @@ export function MiniPlayerBar() {
 
               <Pressable
                 onPress={() => void togglePlayPause()}
+                disabled={isResolvingStream}
                 accessibilityRole="button"
                 accessibilityLabel={STRINGS.accessibility.playPauseButton(isPlaying)}
                 style={({ pressed }) => [
@@ -114,7 +115,15 @@ export function MiniPlayerBar() {
                   pressed ? styles.pressed : null,
                 ]}
               >
-                <Ionicons name={isPlaying ? 'pause' : 'play'} size={19} color={COLORS.background} />
+                {isResolvingStream ? (
+                  <ActivityIndicator size="small" color={COLORS.background} />
+                ) : (
+                  <Ionicons
+                    name={isPlaying ? 'pause' : 'play'}
+                    size={19}
+                    color={COLORS.background}
+                  />
+                )}
               </Pressable>
 
               <Pressable
